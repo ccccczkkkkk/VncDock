@@ -1,0 +1,237 @@
+import { useEffect, useRef } from "react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Clock3,
+  Copy,
+  Ellipsis,
+  Folder,
+  Globe2,
+  Link2,
+  LoaderCircle,
+  LockKeyhole,
+  Monitor,
+  Settings2,
+  Trash2,
+  Unplug,
+} from "lucide-react";
+import { Machine, Session } from "../model";
+import { busy, statusLabel } from "./shared";
+
+export function MachineCard({
+  machine: m,
+  session: s,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
+  onConnect,
+  onDisconnect,
+  onEdit,
+  onDuplicate,
+  onViewLogs,
+  onDelete,
+  onCopyHost,
+}: {
+  machine: Machine;
+  session?: Session;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
+  onConnect: () => void;
+  onDisconnect: () => void;
+  onEdit: () => void;
+  onDuplicate: () => void;
+  onViewLogs: () => void;
+  onDelete: () => void;
+  onCopyHost: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const isBusy = busy(s);
+  const opened = s?.phase === "viewer_running";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onCloseMenu();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseMenu();
+    };
+    window.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen, onCloseMenu]);
+
+  const port = m.mode === "ssh" ? m.sshPort : m.vncPort;
+
+  return (
+    <article className={`machine-card ${opened ? "connected" : ""}`}>
+      <div className="card-top">
+        <span className={`os-icon ${m.os}`}>
+          <Monitor size={20} />
+        </span>
+        <span
+          className={`status ${
+            opened
+              ? "green"
+              : s?.phase === "error"
+                ? "red"
+                : isBusy
+                  ? "amber"
+                  : ""
+          }`}
+        >
+          <span />
+          {statusLabel(s)}
+        </span>
+        <div className="card-menu" ref={menuRef}>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`管理 ${m.name}`}
+            aria-expanded={menuOpen}
+            onClick={onToggleMenu}
+          >
+            <Ellipsis size={18} />
+          </button>
+          {menuOpen && (
+            <div className="dropdown">
+              <button
+                type="button"
+                onClick={() => {
+                  onEdit();
+                  onCloseMenu();
+                }}
+              >
+                <Settings2 size={14} />
+                编辑
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDuplicate();
+                  onCloseMenu();
+                }}
+              >
+                <Copy size={14} />
+                复制
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onViewLogs();
+                  onCloseMenu();
+                }}
+              >
+                <Clock3 size={14} />
+                日志
+              </button>
+              <button
+                type="button"
+                className="danger-text"
+                disabled={isBusy}
+                onClick={() => {
+                  onDelete();
+                  onCloseMenu();
+                }}
+              >
+                <Trash2 size={14} />
+                删除
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <h3 title={m.name}>{m.name}</h3>
+      {m.note ? (
+        <p className="card-note" title={m.note}>
+          {m.note}
+        </p>
+      ) : (
+        <p className="card-note muted-empty">
+          {m.os === "windows" ? "Windows" : m.os === "macos" ? "macOS" : "Linux"}
+        </p>
+      )}
+
+      <button
+        type="button"
+        className="connection-address"
+        title="点击复制地址"
+        onClick={onCopyHost}
+      >
+        <span className="tiny-dot" />
+        <code>{m.host}</code>
+        <span className="port-num">:{port}</span>
+      </button>
+
+      <div className="card-details">
+        <span>
+          <Folder size={12} />
+          {m.group || "未分组"}
+        </span>
+        <span>
+          {m.mode === "ssh" ? <LockKeyhole size={12} /> : <Globe2 size={12} />}
+          {m.mode === "ssh" ? "SSH + VNC" : "VNC 直连"}
+        </span>
+      </div>
+
+      <div className="card-footer">
+        <span className="card-user">
+          {m.mode === "ssh" ? (
+            <>
+              <span className="user-avatar">
+                {m.username.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="user-name">{m.username}</span>
+            </>
+          ) : (
+            <>
+              <Monitor size={13} />
+              <span className="user-name">直连</span>
+            </>
+          )}
+        </span>
+        <button
+          type="button"
+          className={isBusy ? "secondary small" : "connect-btn"}
+          onClick={isBusy ? onDisconnect : onConnect}
+        >
+          {isBusy ? (
+            opened ? (
+              <>
+                <Unplug size={14} />
+                断开
+              </>
+            ) : (
+              <>
+                <LoaderCircle className="spin" size={14} />
+                取消
+              </>
+            )
+          ) : (
+            <>
+              连接
+              <ArrowRight size={15} />
+            </>
+          )}
+        </button>
+      </div>
+
+      {s && s.phase !== "idle" && (
+        <div
+          className={`session-detail ${s.phase === "error" ? "error" : ""}`}
+          title={s.detail}
+        >
+          {s.phase === "error" ? <AlertCircle size={13} /> : <Link2 size={13} />}
+          <span>{s.detail}</span>
+        </div>
+      )}
+    </article>
+  );
+}

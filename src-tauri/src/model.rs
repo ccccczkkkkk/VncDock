@@ -1,0 +1,193 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub os: String,
+    pub host: String,
+    pub mode: String,
+    pub ssh_port: u16,
+    pub username: String,
+    pub auth: String,
+    pub key_path: String,
+    pub vnc_host: String,
+    pub vnc_port: u16,
+    pub auto_start: bool,
+    pub display: String,
+    pub xauthority: String,
+    pub remote_password_file: String,
+    pub viewer_path: String,
+    pub note: String,
+}
+impl Machine {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.is_empty()
+            || self.id.len() > 80
+            || !self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err("无效的机器 ID".into());
+        }
+        if self.name.trim().is_empty() || self.name.len() > 200 {
+            return Err("请填写机器名称（最多 200 字节）".into());
+        }
+        if self.host.is_empty()
+            || self.host.len() > 253
+            || self
+                .host
+                .chars()
+                .any(|c| c.is_whitespace() || c == '/' || c == '\0')
+        {
+            return Err("无效的主机地址".into());
+        }
+        if self.ssh_port == 0 || self.vnc_port == 0 {
+            return Err("端口不能为 0".into());
+        }
+        if self.mode != "ssh" && self.mode != "direct" {
+            return Err("不支持的连接方式".into());
+        }
+        if self.mode == "ssh" && (self.username.trim().is_empty() || self.vnc_host.is_empty()) {
+            return Err("SSH 用户名和 VNC 地址不能为空".into());
+        }
+        if self.auth != "password" && self.auth != "key" {
+            return Err("不支持的认证方式".into());
+        }
+        if self.auth == "key" && self.mode == "ssh" && self.key_path.is_empty() {
+            return Err("请选择私钥文件".into());
+        }
+        if self.mode == "ssh"
+            && self.auto_start
+            && (!self.display.starts_with(':')
+                || self.display.len() < 2
+                || !self.display[1..]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.'))
+        {
+            return Err("显示号格式应为 :0".into());
+        }
+        for s in [
+            &self.group,
+            &self.username,
+            &self.key_path,
+            &self.vnc_host,
+            &self.xauthority,
+            &self.remote_password_file,
+            &self.viewer_path,
+            &self.note,
+        ] {
+            if s.len() > 4096 || s.contains('\0') {
+                return Err("配置字段过长或含有无效字符".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn host_key(&self) -> String {
+        format!("[{}]:{}", self.host, self.ssh_port)
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub viewer_path: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    pub version: u32,
+    pub machines: Vec<Machine>,
+    pub settings: Settings,
+    #[serde(default)]
+    pub known_hosts: HashMap<String, String>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            settings: Settings::default(),
+            known_hosts: HashMap::new(),
+            machines: Vec::new(),
+        }
+    }
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatus {
+    pub id: String,
+    pub phase: String,
+    pub detail: String,
+    pub local_port: Option<u16>,
+    pub started_at: u64,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub id: String,
+    pub time: u64,
+    pub message: String,
+}
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+pub fn remote_path(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("~/") {
+        format!("\"$HOME\"/{}", shell_quote(rest))
+    } else {
+        shell_quote(s)
+    }
+}
+#[cfg(test)]
+pub fn test_machine() -> Machine {
+    Machine {
+        id: "test-machine".into(),
+        name: "Test Machine".into(),
+        group: "实验室".into(),
+        os: "linux".into(),
+        host: "192.168.10.24".into(),
+        mode: "ssh".into(),
+        ssh_port: 22,
+        username: "ubuntu".into(),
+        auth: "password".into(),
+        key_path: String::new(),
+        vnc_host: "127.0.0.1".into(),
+        vnc_port: 5900,
+        auto_start: true,
+        display: ":0".into(),
+        xauthority: "/run/user/1000/gdm/Xauthority".into(),
+        remote_password_file: "~/.vnc/x11vnc.pass".into(),
+        viewer_path: String::new(),
+        note: String::new(),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refuses_bad_connection_fields() {
+        let mut m = test_machine();
+        assert!(m.validate().is_ok());
+        m.host = "host; touch /tmp/oops".into();
+        assert!(m.validate().is_err());
+        m.host = "localhost".into();
+        m.display = ":0;reboot".into();
+        assert!(m.validate().is_err());
+        m.mode = "direct".into();
+        assert!(m.validate().is_ok());
+    }
+    #[test]
+    fn shell_paths_are_literal() {
+        assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
+        assert_eq!(remote_path("~/a$(x)"), "\"$HOME\"/'a$(x)'");
+    }
+}

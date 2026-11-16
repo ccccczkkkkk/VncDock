@@ -1,0 +1,377 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod connection;
+mod model;
+mod store;
+mod vnc;
+use model::*;
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{Manager, State};
+use tokio::sync::watch;
+
+pub struct ManagedSession {
+    status: SessionStatus,
+    stop: watch::Sender<bool>,
+}
+#[derive(Default)]
+pub struct AppState {
+    config_lock: Mutex<()>,
+    sessions: Mutex<HashMap<String, ManagedSession>>,
+    logs: Mutex<Vec<LogEntry>>,
+    probes: Mutex<HashMap<String, String>>,
+}
+pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn machine(app: &tauri::AppHandle, id: &str) -> Result<Machine, String> {
+    store::read(app)?
+        .machines
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or("机器不存在".into())
+}
+fn active(phase: &str) -> bool {
+    !["idle", "error"].contains(&phase)
+}
+#[tauri::command]
+fn load_config(app: tauri::AppHandle, state: State<AppState>) -> Result<Config, String> {
+    let _g = state.config_lock.lock().unwrap();
+    let mut c = store::read(&app)?;
+    if c.settings.viewer_path.is_empty() {
+        if let Some(p) = store::discover_viewer() {
+            c.settings.viewer_path = p;
+            store::write(&app, &c)?
+        }
+    }
+    Ok(c)
+}
+#[tauri::command]
+fn save_machine(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    machine: Machine,
+) -> Result<Config, String> {
+    machine.validate()?;
+    let _g = lock(&state.config_lock);
+    if lock(&state.sessions)
+        .get(&machine.id)
+        .is_some_and(|s| active(&s.status.phase))
+    {
+        return Err("请先断开这台机器，再修改配置".into());
+    }
+    let mut c = store::read(&app)?;
+    let mut old_host_key: Option<String> = None;
+    if let Some(old) = c.machines.iter_mut().find(|m| m.id == machine.id) {
+        if old.host != machine.host
+            || old.username != machine.username
+            || old.auth != machine.auth
+            || old.key_path != machine.key_path
+        {
+            store::forget(&machine.id)?
+        }
+        if old.host != machine.host || old.ssh_port != machine.ssh_port {
+            old_host_key = Some(old.host_key());
+        }
+        *old = machine;
+    } else {
+        if c.machines.len() >= 500 {
+            return Err("最多支持 500 台机器".into());
+        }
+        c.machines.push(machine)
+    }
+    if let Some(old_key) = old_host_key {
+        if !c.machines.iter().any(|m| m.host_key() == old_key) {
+            c.known_hosts.remove(&old_key);
+        }
+    }
+    store::write(&app, &c)?;
+    Ok(c)
+}
+#[tauri::command]
+fn delete_machine(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    id: String,
+) -> Result<Config, String> {
+    let _g = state.config_lock.lock().unwrap();
+    if state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&id)
+        .is_some_and(|s| active(&s.status.phase))
+    {
+        return Err("请先断开连接".into());
+    }
+    let mut c = store::read(&app)?;
+    store::forget(&id)?;
+    c.machines.retain(|m| m.id != id);
+    store::write(&app, &c)?;
+    Ok(c)
+}
+#[tauri::command]
+fn save_settings(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    settings: Settings,
+) -> Result<Config, String> {
+    if !settings.viewer_path.is_empty() {
+        store::validate_viewer(&settings.viewer_path)?
+    }
+    let _g = state.config_lock.lock().unwrap();
+    let mut c = store::read(&app)?;
+    c.settings = settings;
+    store::write(&app, &c)?;
+    Ok(c)
+}
+#[tauri::command]
+fn discover_viewer() -> Option<String> {
+    store::discover_viewer()
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CredentialState {
+    ssh_saved: bool,
+    vnc_saved: bool,
+}
+#[tauri::command]
+fn credential_state(id: String) -> Result<CredentialState, String> {
+    Ok(CredentialState {
+        ssh_saved: store::password(&id, "ssh")?.is_some(),
+        vnc_saved: store::password(&id, "vnc")?.is_some(),
+    })
+}
+#[tauri::command]
+fn forget_credentials(id: String) -> Result<(), String> {
+    store::forget(&id)
+}
+#[tauri::command]
+fn forget_host(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    id: String,
+) -> Result<Config, String> {
+    let _g = state.config_lock.lock().unwrap();
+    let mut c = store::read(&app)?;
+    let m = c.machines.iter().find(|m| m.id == id).ok_or("机器不存在")?;
+    let key = m.host_key();
+    c.known_hosts.remove(&key);
+    store::write(&app, &c)?;
+    Ok(c)
+}
+#[tauri::command]
+async fn probe_host(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    let m = machine(&app, &id)?;
+    let key = connection::probe(&m).await?;
+    app.state::<AppState>()
+        .probes
+        .lock()
+        .unwrap()
+        .insert(m.host_key(), key.clone());
+    Ok(key)
+}
+#[tauri::command]
+fn trust_host(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    id: String,
+    fingerprint: String,
+) -> Result<Config, String> {
+    let _g = state.config_lock.lock().unwrap();
+    let mut c = store::read(&app)?;
+    let m = c.machines.iter().find(|m| m.id == id).ok_or("机器不存在")?;
+    let key = m.host_key();
+    if state.probes.lock().unwrap().get(&key) != Some(&fingerprint) {
+        return Err("指纹确认已失效，请重新检查主机".into());
+    }
+    c.known_hosts.insert(key, fingerprint);
+    store::write(&app, &c)?;
+    Ok(c)
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Credentials {
+    ssh_password: String,
+    vnc_password: String,
+    remember: bool,
+    use_saved: bool,
+}
+#[tauri::command]
+fn connect_machine(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    id: String,
+    credentials: Credentials,
+) -> Result<(), String> {
+    let _g = state.config_lock.lock().unwrap();
+    let c = store::read(&app)?;
+    let m = c
+        .machines
+        .iter()
+        .find(|m| m.id == id)
+        .cloned()
+        .ok_or("机器不存在")?;
+    m.validate()?;
+    let viewer = if m.viewer_path.is_empty() {
+        c.settings.viewer_path.clone()
+    } else {
+        m.viewer_path.clone()
+    };
+    store::validate_viewer(&viewer)?;
+    let pin = c.known_hosts.get(&m.host_key()).cloned();
+    if m.mode == "ssh" && pin.is_none() {
+        return Err("请先确认 SSH 主机指纹".into());
+    }
+    let mut ssh = zeroize::Zeroizing::new(credentials.ssh_password);
+    let mut vnc = zeroize::Zeroizing::new(credentials.vnc_password);
+    if credentials.use_saved {
+        if ssh.is_empty() {
+            if let Some(s) = store::password(&id, "ssh")? {
+                *ssh = s
+            }
+        }
+        if vnc.is_empty() {
+            if let Some(s) = store::password(&id, "vnc")? {
+                *vnc = s
+            }
+        }
+    }
+    if m.mode == "ssh" && m.auth == "password" && ssh.is_empty() {
+        return Err("请输入 SSH 密码".into());
+    }
+    let (stop, rx) = watch::channel(false);
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        if sessions.get(&id).is_some_and(|s| active(&s.status.phase)) {
+            return Err("这台机器正在连接或已经打开".into());
+        }
+        sessions.insert(
+            id.clone(),
+            ManagedSession {
+                status: SessionStatus {
+                    id: id.clone(),
+                    phase: "connecting".into(),
+                    detail: "正在连接…".into(),
+                    local_port: None,
+                    started_at: now(),
+                },
+                stop,
+            },
+        );
+    }
+    tauri::async_runtime::spawn(connection::run(
+        app,
+        m,
+        viewer,
+        pin,
+        connection::ConnectSecrets {
+            ssh,
+            vnc,
+            remember: credentials.remember,
+        },
+        rx,
+    ));
+    Ok(())
+}
+#[tauri::command]
+fn disconnect_machine(state: State<AppState>, id: String) {
+    if let Some(s) = state.sessions.lock().unwrap().get(&id) {
+        let _ = s.stop.send(true);
+    }
+}
+#[tauri::command]
+fn get_sessions(state: State<AppState>) -> Vec<SessionStatus> {
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .map(|s| s.status.clone())
+        .collect()
+}
+#[tauri::command]
+fn get_logs(state: State<AppState>) -> Vec<LogEntry> {
+    state.logs.lock().unwrap().clone()
+}
+#[tauri::command]
+fn export_config(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let mut c = store::read(&app)?;
+    c.known_hosts.clear();
+    std::fs::write(
+        path,
+        serde_json::to_vec_pretty(&c).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn import_config(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<Config, String> {
+    let bytes = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let incoming = store::parse(&bytes)?;
+    let _g = lock(&state.config_lock);
+    let mut c = store::read(&app)?;
+    for mut m in incoming.machines {
+        m.id = uuid::Uuid::new_v4().to_string();
+        if c.machines.iter().any(|existing| existing.name == m.name) {
+            m.name = format!("{}（导入）", m.name);
+        }
+        c.machines.push(m)
+    }
+    if c.machines.len() > 500 {
+        return Err("导入后机器数量超过 500".into());
+    }
+    store::write(&app, &c)?;
+    Ok(c)
+}
+#[tauri::command]
+fn data_location(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(store::config_path(&app)?
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            load_config,
+            save_machine,
+            delete_machine,
+            save_settings,
+            discover_viewer,
+            credential_state,
+            forget_credentials,
+            forget_host,
+            probe_host,
+            trust_host,
+            connect_machine,
+            disconnect_machine,
+            get_sessions,
+            get_logs,
+            export_config,
+            import_config,
+            data_location
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let state = window.state::<AppState>();
+                for s in state.sessions.lock().unwrap().values() {
+                    let _ = s.stop.send(true);
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("无法启动 DeskLink");
+}
