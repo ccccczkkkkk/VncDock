@@ -47,5 +47,7 @@ export async function call<T>(
   }
   if (command === "credential_state")
     return { sshSaved: false, vncSaved: false } as T;
+  if (command === "forget_credential" || command === "forget_credentials")
+    return undefined as T;
   throw new Error("请在桌面应用中执行此操作");
 }

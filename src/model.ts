@@ -12,6 +12,7 @@ export type Machine = {
   vncHost: string;
   vncPort: number;
   autoStart: boolean;
+  vncAuth: "auto" | "password";
   display: string;
   xauthority: string;
   remotePasswordFile: string;
@@ -56,12 +57,16 @@ export const newMachine = (): Machine => ({
   vncHost: "127.0.0.1",
   vncPort: 5900,
   autoStart: false,
+  vncAuth: "auto",
   display: ":0",
   xauthority: "",
   remotePasswordFile: "~/.vnc/x11vnc.pass",
   viewerPath: "",
   note: "",
 });
+
+export const usesEphemeralVnc = (m: Machine) =>
+  m.mode === "ssh" && m.autoStart && (m.vncAuth ?? "auto") === "auto";
 
 export function validateMachine(m: Machine): string | null {
   if (!m.name.trim()) return "请填写机器名称";

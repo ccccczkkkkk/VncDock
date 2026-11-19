@@ -70,12 +70,15 @@ pub fn save_password(id: &str, kind: &str, s: &str) -> Result<(), String> {
         .set_password(s)
         .map_err(|e| format!("无法保存到系统凭据库：{e}"))
 }
+pub fn forget_one(id: &str, kind: &str) -> Result<(), String> {
+    match credential(id, kind)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
 pub fn forget(id: &str) -> Result<(), String> {
     for k in ["ssh", "vnc"] {
-        match credential(id, k)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => (),
-            Err(e) => return Err(e.to_string()),
-        }
+        forget_one(id, k)?;
     }
     Ok(())
 }

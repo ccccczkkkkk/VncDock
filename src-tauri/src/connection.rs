@@ -183,16 +183,22 @@ async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
         .map_err(|_| "远端启动命令超时".to_string())?
 }
 fn startup_script(m: &Machine, ephemeral_encoded: Option<[u8; 8]>) -> String {
-    let pass_setup = if let Some(bytes) = ephemeral_encoded {
+    let (pass_setup, unit_pre) = if let Some(bytes) = ephemeral_encoded {
         let octal: String = bytes.iter().map(|b| format!("\\0{:03o}", b)).collect();
-        format!(
-            "umask 077\ndesk_pass=\"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\"\nprintf '%b' '{octal}' > \"$desk_pass\"\nchmod 600 \"$desk_pass\"",
-            port = m.vnc_port,
+        (
+            format!(
+                "umask 077\ndesk_pass=\"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\"\nprintf '%b' '{octal}' > \"$desk_pass\"\nchmod 600 \"$desk_pass\"",
+                port = m.vnc_port,
+            ),
+            "systemctl --user stop \"$unit.service\" >/dev/null 2>&1 || true".to_string(),
         )
     } else {
-        format!(
-            "desk_pass={pass}\nif [ ! -r \"$desk_pass\" ]; then echo '找不到 VNC 密码文件，请先在远端运行 x11vnc -storepasswd，或留空 VNC 密码自动生成'; exit 1; fi",
-            pass = remote_path(&m.remote_password_file),
+        (
+            format!(
+                "desk_pass={pass}\nif [ ! -r \"$desk_pass\" ]; then echo '找不到 VNC 密码文件，请先在远端运行 x11vnc -storepasswd，或切换为自动临时密码模式'; exit 1; fi",
+                pass = remote_path(&m.remote_password_file),
+            ),
+            "if systemctl --user is-active --quiet \"$unit.service\"; then echo 'DeskLink VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi".to_string(),
         )
     };
     let script = format!(
@@ -210,17 +216,34 @@ if [ -z "$desk_auth" ]; then desk_auth={auth}; fi
 {pass_setup}
 if [ -z "$desk_auth" ] || [ ! -r "$desk_auth" ]; then echo '找不到图形会话认证文件，请确认已登录桌面并检查 Xauthority 路径'; exit 1; fi
 unit=desklink-vnc-{port}
-if systemctl --user is-active --quiet "$unit.service"; then echo 'DeskLink VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi
+{unit_pre}
 systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
 systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.target "$x11vnc_bin" -display "$desk_display" -auth "$desk_auth" -rfbauth "$desk_pass" -localhost -rfbport {port} -forever -shared -noxdamage
 "#,
         display = shell_quote(&m.display),
         auth = shell_quote(&m.xauthority),
         pass_setup = pass_setup,
+        unit_pre = unit_pre,
         port = m.vnc_port
     );
     format!("sh -c {}", shell_quote(&script))
 }
+
+async fn stop_managed_vnc(ssh: &SshHandle, port: u16) {
+    let cmd = format!(
+        "sh -c {}",
+        shell_quote(&format!(
+            "systemctl --user stop desklink-vnc-{port}.service >/dev/null 2>&1 || true; rm -f \"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\""
+        ))
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(3), exec_remote(ssh, cmd)).await;
+}
+
+enum ProbeError {
+    Unreachable(String),
+    Auth(String),
+}
+
 async fn probe_vnc(ssh: &SshHandle, m: &Machine) -> Result<(), String> {
     let ch = tokio::time::timeout(
         Duration::from_secs(6),
@@ -231,6 +254,20 @@ async fn probe_vnc(ssh: &SshHandle, m: &Machine) -> Result<(), String> {
     .map_err(|_| "无法连接远端 VNC 端口".to_string())?;
     let mut stream = ch.into_stream();
     vnc::check_banner(&mut stream).await
+}
+
+async fn probe_vnc_auth(ssh: &SshHandle, m: &Machine, secret: &str) -> Result<(), ProbeError> {
+    let ch = tokio::time::timeout(
+        Duration::from_secs(6),
+        ssh.channel_open_direct_tcpip(&m.vnc_host, m.vnc_port as u32, "127.0.0.1", 0),
+    )
+    .await
+    .map_err(|_| ProbeError::Unreachable("VNC 端口连接超时".to_string()))?
+    .map_err(|_| ProbeError::Unreachable("无法连接远端 VNC 端口".to_string()))?;
+    let mut stream = ch.into_stream();
+    vnc::verify_auth(&mut stream, secret)
+        .await
+        .map_err(ProbeError::Auth)
 }
 
 pub struct ConnectSecrets {
@@ -247,18 +284,13 @@ pub async fn run(
     mut stop: watch::Receiver<bool>,
 ) {
     // Cancellation drops all in-flight auth/setup futures before any viewer is spawned.
-    let remember_vnc = if secrets.remember && !secrets.vnc.is_empty() {
-        Some(secrets.vnc.clone())
-    } else {
-        None
-    };
     let setup = prepare(&app, &m, &viewer, pin, secrets);
     let prepared = tokio::select! {result=setup=>Some(result),_ = stop.changed()=>None};
     let Some(result) = prepared else {
         report(&app, &m.id, "idle", "已取消连接", None);
         return;
     };
-    let (mut child, ssh, listener, _password_file) = match result {
+    let (mut child, ssh, listener, _password_file, managed_vnc_port) = match result {
         Ok(v) => v,
         Err(e) => {
             report(&app, &m.id, "error", &e, None);
@@ -267,33 +299,14 @@ pub async fn run(
     };
     let mut workers = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut pending_vnc_save = remember_vnc;
-    let vnc_save_delay = tokio::time::sleep(Duration::from_secs(2));
-    tokio::pin!(vnc_save_delay);
     let end = loop {
         tokio::select! {
             _=stop.changed()=>break ("idle","已断开；远端桌面继续运行".to_string()),
-            _=&mut vnc_save_delay, if pending_vnc_save.is_some()=>{
-                if let Some(secret) = pending_vnc_save.take() {
-                    let _ = store::save_password(&m.id, "vnc", &secret);
-                }
-            },
             exit=child.wait()=>{
                 break match exit{
-                    Ok(s) if s.success()=>{
-                        if let Some(secret) = pending_vnc_save.take() {
-                            let _ = store::save_password(&m.id, "vnc", &secret);
-                        }
-                        ("idle","Viewer 已关闭，隧道已释放".into())
-                    },
-                    Ok(s)=> {
-                        pending_vnc_save.take();
-                        ("error",format!("Viewer 已退出（{s}）。请检查 VNC 密码或 Viewer 提示。"))
-                    },
-                    Err(e)=> {
-                        pending_vnc_save.take();
-                        ("error",format!("Viewer 进程异常：{e}"))
-                    }
+                    Ok(s) if s.success()=>("idle","Viewer 已关闭，隧道已释放".into()),
+                    Ok(s)=>("error",format!("Viewer 已退出（{s}）。请检查 VNC 密码或 Viewer 提示。")),
+                    Err(e)=>("error",format!("Viewer 进程异常：{e}"))
                 }
             },
             _=tick.tick()=>{if ssh.as_ref().is_some_and(|s|s.is_closed()){break ("error","SSH 连接已中断，请检查网络后重新连接".into())}},
@@ -328,6 +341,9 @@ pub async fn run(
     workers.abort_all();
     while workers.join_next().await.is_some() {}
     if let Some(ssh) = ssh {
+        if let Some(port) = managed_vnc_port {
+            stop_managed_vnc(&ssh, port).await;
+        }
         let _ = ssh
             .disconnect(Disconnect::ByApplication, "Disconnected", "en")
             .await;
@@ -340,6 +356,7 @@ type Prepared = (
     Option<Arc<SshHandle>>,
     Option<TcpListener>,
     Option<vnc::PasswordFile>,
+    Option<u16>,
 );
 async fn prepare(
     app: &AppHandle,
@@ -349,7 +366,9 @@ async fn prepare(
     secrets: ConnectSecrets,
 ) -> Result<Prepared, String> {
     store::validate_viewer(viewer)?;
+    let use_ephemeral = m.uses_ephemeral_vnc();
     let mut ephemeral_vnc: Option<Zeroizing<String>> = None;
+    let mut managed_vnc_port: Option<u16> = None;
     let (ssh, listener, address, local_port) = if m.mode == "ssh" {
         report(app, &m.id, "authenticating", "正在验证 SSH 身份…", None);
         let ssh = ssh_login(
@@ -358,6 +377,9 @@ async fn prepare(
             pin.as_deref().ok_or("请先确认 SSH 主机指纹")?,
         )
         .await?;
+        if secrets.remember && !secrets.ssh.is_empty() {
+            store::save_password(&m.id, "ssh", &secrets.ssh)?;
+        }
         report(
             app,
             &m.id,
@@ -365,10 +387,7 @@ async fn prepare(
             "SSH 已登录，正在检查远端桌面…",
             None,
         );
-        if let Err(first) = probe_vnc(&ssh, m).await {
-            if !m.auto_start {
-                return Err(format!("{first}；请启动 VNC 服务，或启用自动启动 x11vnc"));
-            }
+        if use_ephemeral {
             if m.vnc_host != "127.0.0.1" && m.vnc_host != "localhost" {
                 return Err("自动启动仅支持 SSH 机器本身的 VNC 服务".into());
             }
@@ -376,31 +395,77 @@ async fn prepare(
                 app,
                 &m.id,
                 "preparing",
-                "正在后台启动现有 X11 桌面共享…",
+                "正在启动临时桌面共享…",
                 None,
             );
-            let encoded = if secrets.vnc.is_empty() {
-                let rp = vnc::random_password();
-                let enc = vnc::encode_password(&rp)?;
-                ephemeral_vnc = Some(rp);
-                Some(enc)
-            } else {
-                None
-            };
-            exec_remote(&ssh, startup_script(m, encoded)).await?;
+            let rp = vnc::random_password();
+            let enc = vnc::encode_password(&rp)?;
+            exec_remote(&ssh, startup_script(m, Some(enc))).await?;
+            let mut last_err = None;
             let mut ok = false;
             for _ in 0..8 {
-                tokio::time::sleep(Duration::from_millis(700)).await;
-                if probe_vnc(&ssh, m).await.is_ok() {
-                    ok = true;
-                    break;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                match probe_vnc_auth(&ssh, m, &rp).await {
+                    Ok(()) => {
+                        ok = true;
+                        break;
+                    }
+                    Err(ProbeError::Unreachable(e)) => last_err = Some(e),
+                    Err(ProbeError::Auth(_)) => {
+                        return Err(format!(
+                            "端口 {} 已被其他 VNC 服务占用，请切换为固定密码模式或更改端口",
+                            m.vnc_port
+                        ));
+                    }
                 }
             }
             if !ok {
                 return Err(format!(
-                    "x11vnc 启动后仍未就绪；请检查图形会话及 journalctl --user -u desklink-vnc-{}",
+                    "x11vnc 启动后仍未就绪（{}）；请检查图形会话及 journalctl --user -u desklink-vnc-{}",
+                    last_err.unwrap_or_default(),
                     m.vnc_port
                 ));
+            }
+            ephemeral_vnc = Some(rp);
+            managed_vnc_port = Some(m.vnc_port);
+        } else {
+            match probe_vnc_auth(&ssh, m, &secrets.vnc).await {
+                Ok(()) => {}
+                Err(ProbeError::Auth(e)) => return Err(e),
+                Err(ProbeError::Unreachable(first)) => {
+                    if !m.auto_start {
+                        return Err(format!("{first}；请启动 VNC 服务，或启用自动启动 x11vnc"));
+                    }
+                    if m.vnc_host != "127.0.0.1" && m.vnc_host != "localhost" {
+                        return Err("自动启动仅支持 SSH 机器本身的 VNC 服务".into());
+                    }
+                    report(
+                        app,
+                        &m.id,
+                        "preparing",
+                        "正在后台启动现有 X11 桌面共享…",
+                        None,
+                    );
+                    exec_remote(&ssh, startup_script(m, None)).await?;
+                    let mut ok = false;
+                    for _ in 0..8 {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        match probe_vnc_auth(&ssh, m, &secrets.vnc).await {
+                            Ok(()) => {
+                                ok = true;
+                                break;
+                            }
+                            Err(ProbeError::Unreachable(_)) => continue,
+                            Err(ProbeError::Auth(e)) => return Err(e),
+                        }
+                    }
+                    if !ok {
+                        return Err(format!(
+                            "x11vnc 启动后仍未就绪；请检查图形会话及 journalctl --user -u desklink-vnc-{}",
+                            m.vnc_port
+                        ));
+                    }
+                }
             }
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))
@@ -414,7 +479,7 @@ async fn prepare(
             Some(port),
         )
     } else {
-        report(app, &m.id, "preparing", "正在检查 VNC 服务…", None);
+        report(app, &m.id, "preparing", "正在验证 VNC 服务…", None);
         let mut stream = tokio::time::timeout(
             Duration::from_secs(8),
             TcpStream::connect((m.host.as_str(), m.vnc_port)),
@@ -422,7 +487,7 @@ async fn prepare(
         .await
         .map_err(|_| "VNC 连接超时".to_string())?
         .map_err(|e| format!("无法连接 VNC：{e}"))?;
-        vnc::check_banner(&mut stream).await?;
+        vnc::verify_auth(&mut stream, &secrets.vnc).await?;
         (
             None,
             None,
@@ -442,8 +507,8 @@ async fn prepare(
     } else {
         Some(vnc::PasswordFile::new(vnc_secret)?)
     };
-    if secrets.remember && !secrets.ssh.is_empty() {
-        store::save_password(&m.id, "ssh", &secrets.ssh)?;
+    if secrets.remember && !use_ephemeral && !secrets.vnc.is_empty() {
+        store::save_password(&m.id, "vnc", &secrets.vnc)?;
     }
     let mut command = tokio::process::Command::new(viewer);
     command.arg("-RemoteResize=0");
@@ -470,7 +535,7 @@ async fn prepare(
         },
         local_port,
     );
-    Ok((child, ssh, listener, password_file))
+    Ok((child, ssh, listener, password_file, managed_vnc_port))
 }
 
 #[cfg(test)]

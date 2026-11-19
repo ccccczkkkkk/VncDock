@@ -14,6 +14,7 @@ import {
   Config,
   Machine,
   isAdvancedValidationIssue,
+  usesEphemeralVnc,
   validateMachine,
 } from "../model";
 import { Field, Modal } from "./Modal";
@@ -36,7 +37,10 @@ export function EditorModal({
   onConfig: (c: Config) => void;
   notify: (s: string) => void;
 }) {
-  const [m, setM] = useState(machine);
+  const [m, setM] = useState<Machine>({
+    ...machine,
+    vncAuth: machine.vncAuth ?? "auto",
+  });
   const [sshPortText, setSshPortText] = useState(String(machine.sshPort));
   const [vncPortText, setVncPortText] = useState(String(machine.vncPort));
   const [sshPassword, setSshPassword] = useState("");
@@ -73,6 +77,23 @@ export function EditorModal({
     if (p) update(k, p);
   }
 
+  const ephemeralVnc = usesEphemeralVnc(m);
+
+  async function clearOne(kind: "ssh" | "vnc") {
+    try {
+      await call("forget_credential", { id: m.id, kind });
+      setSavedCreds((prev) => ({
+        ...prev,
+        [kind === "ssh" ? "sshSaved" : "vncSaved"]: false,
+      }));
+      if (kind === "ssh") setSshPassword("");
+      else setVncPassword("");
+      notify(kind === "ssh" ? "已清除 SSH 密码" : "已清除 VNC 密码");
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
   async function submit() {
     if (disabled || saving) return;
     const issue = validateMachine(m);
@@ -95,10 +116,10 @@ export function EditorModal({
             vncHost: m.vncHost.trim() || "127.0.0.1",
           },
           credentials:
-            sshPassword || vncPassword
+            sshPassword || (!ephemeralVnc && vncPassword)
               ? {
                   sshPassword: sshPassword || null,
-                  vncPassword: vncPassword || null,
+                  vncPassword: !ephemeralVnc && vncPassword ? vncPassword : null,
                 }
               : null,
         }),
@@ -241,59 +262,99 @@ export function EditorModal({
           )}
 
           <div className="section-heading">登录凭据（存入系统凭据库）</div>
+          {m.mode === "ssh" && m.autoStart && (
+            <Field label="VNC 认证方式">
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={m.vncAuth === "auto" ? "active" : ""}
+                  onClick={() => update("vncAuth", "auto")}
+                >
+                  自动临时密码
+                </button>
+                <button
+                  type="button"
+                  className={m.vncAuth === "password" ? "active" : ""}
+                  onClick={() => update("vncAuth", "password")}
+                >
+                  固定 VNC 密码
+                </button>
+              </div>
+            </Field>
+          )}
           <div className="form-grid">
             {m.mode === "ssh" && (
               <Field
                 label={m.auth === "key" ? "私钥口令（可选）" : "SSH 密码"}
               >
-                <input
-                  type="password"
-                  value={sshPassword}
-                  onChange={(e) => setSshPassword(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder={
-                    savedCreds.sshSaved
-                      ? "已保存（留空保持不变）"
-                      : m.auth === "key"
-                        ? "无口令可留空"
-                        : "可选，保存后一键直连"
-                  }
-                />
+                <div className="input-action">
+                  <input
+                    type="password"
+                    value={sshPassword}
+                    onChange={(e) => setSshPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder={
+                      savedCreds.sshSaved
+                        ? "已保存（留空保持不变）"
+                        : m.auth === "key"
+                          ? "无口令可留空"
+                          : "保存后可一键直连"
+                    }
+                  />
+                  {savedCreds.sshSaved && (
+                    <button
+                      type="button"
+                      className="secondary small"
+                      onClick={() => clearOne("ssh")}
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
               </Field>
             )}
-            <Field
-              label="VNC 密码（可选）"
-              hint={
-                vncTruncatedWarn
-                  ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取。"
-                  : m.mode === "ssh" && m.autoStart
-                    ? "自动启动模式下留空即可，连接时自动生成临时密码"
-                    : "留空时在 Viewer 中手动输入"
-              }
-            >
-              <input
-                type="password"
-                value={vncPassword}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val.length > 8) {
-                    setVncTruncatedWarn(true);
-                    setVncPassword(val.slice(0, 8));
-                  } else {
-                    setVncTruncatedWarn(false);
-                    setVncPassword(val);
-                  }
-                }}
-                autoComplete="new-password"
-                placeholder={
-                  savedCreds.vncSaved
-                    ? "已保存（留空保持不变）"
-                    : m.mode === "ssh" && m.autoStart
-                      ? "可留空（自动生成）"
-                      : "1–8 位 ASCII"
+            {!ephemeralVnc && (
+              <Field
+                label="VNC 密码"
+                hint={
+                  vncTruncatedWarn
+                    ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取。"
+                    : "留空时连接将在 Viewer 中输入"
                 }
-              />
-            </Field>
+              >
+                <div className="input-action">
+                  <input
+                    type="password"
+                    value={vncPassword}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.length > 8) {
+                        setVncTruncatedWarn(true);
+                        setVncPassword(val.slice(0, 8));
+                      } else {
+                        setVncTruncatedWarn(false);
+                        setVncPassword(val);
+                      }
+                    }}
+                    autoComplete="new-password"
+                    placeholder={
+                      savedCreds.vncSaved
+                        ? "已保存（留空保持不变）"
+                        : "1–8 位 ASCII"
+                    }
+                  />
+                  {savedCreds.vncSaved && (
+                    <button
+                      type="button"
+                      className="secondary small"
+                      onClick={() => clearOne("vnc")}
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
+              </Field>
+            )}
           </div>
 
           <Field label="备注">

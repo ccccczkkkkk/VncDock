@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+fn default_vnc_auth() -> String {
+    "auto".into()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Machine {
@@ -17,6 +21,8 @@ pub struct Machine {
     pub vnc_host: String,
     pub vnc_port: u16,
     pub auto_start: bool,
+    #[serde(default = "default_vnc_auth")]
+    pub vnc_auth: String,
     pub display: String,
     pub xauthority: String,
     pub remote_password_file: String,
@@ -58,6 +64,9 @@ impl Machine {
         if self.auth != "password" && self.auth != "key" {
             return Err("不支持的认证方式".into());
         }
+        if self.vnc_auth != "auto" && self.vnc_auth != "password" {
+            return Err("不支持的 VNC 认证方式".into());
+        }
         if self.auth == "key" && self.mode == "ssh" && self.key_path.is_empty() {
             return Err("请选择私钥文件".into());
         }
@@ -89,6 +98,9 @@ impl Machine {
     }
     pub fn host_key(&self) -> String {
         format!("[{}]:{}", self.host, self.ssh_port)
+    }
+    pub fn uses_ephemeral_vnc(&self) -> bool {
+        self.mode == "ssh" && self.auto_start && self.vnc_auth == "auto"
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -163,6 +175,7 @@ pub fn test_machine() -> Machine {
         vnc_host: "127.0.0.1".into(),
         vnc_port: 5900,
         auto_start: true,
+        vnc_auth: "auto".into(),
         display: ":0".into(),
         xauthority: "/run/user/1000/gdm/Xauthority".into(),
         remote_password_file: "~/.vnc/x11vnc.pass".into(),

@@ -230,6 +230,15 @@ export function MachineCard({
         >
           {s.phase === "error" ? <AlertCircle size={13} /> : <Link2 size={13} />}
           <span>{s.detail}</span>
+          {s.phase === "error" && (
+            <button
+              type="button"
+              className="session-detail-action"
+              onClick={onEdit}
+            >
+              修改配置
+            </button>
+          )}
         </div>
       )}
     </article>

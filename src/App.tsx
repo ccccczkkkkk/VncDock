@@ -22,7 +22,14 @@ import {
   X,
 } from "lucide-react";
 import { call, native } from "./api";
-import { Config, Machine, Session, filterMachines, newMachine } from "./model";
+import {
+  Config,
+  Machine,
+  Session,
+  filterMachines,
+  newMachine,
+  usesEphemeralVnc,
+} from "./model";
 import { ActivityView } from "./components/ActivityView";
 import { ConnectModal } from "./components/ConnectModal";
 import { EditorModal } from "./components/EditorModal";
@@ -155,7 +162,6 @@ export default function App() {
   async function startConnection(m: Machine) {
     if (
       !native ||
-      sessions[m.id]?.phase === "error" ||
       (m.mode === "ssh" && !config?.knownHosts[`[${m.host}]:${m.sshPort}`])
     ) {
       setConnect(m);
@@ -168,7 +174,7 @@ export default function App() {
       });
       const sshReady =
         m.mode === "direct" || m.auth === "key" || saved.sshSaved;
-      const vncReady = saved.vncSaved || (m.mode === "ssh" && m.autoStart);
+      const vncReady = usesEphemeralVnc(m) || saved.vncSaved;
       if (sshReady && vncReady) {
         await call("connect_machine", {
           id: m.id,
@@ -560,7 +566,20 @@ export default function App() {
           disabled={busy(sessions[editor.id])}
           onClose={() => setEditor(null)}
           onSave={(c) => {
+            const savedId = editor.id;
             setConfig(c);
+            setSessions((prev) =>
+              prev[savedId]?.phase === "error"
+                ? {
+                    ...prev,
+                    [savedId]: {
+                      ...prev[savedId],
+                      phase: "idle",
+                      detail: "",
+                    },
+                  }
+                : prev,
+            );
             setEditor(null);
             notify("已保存");
           }}

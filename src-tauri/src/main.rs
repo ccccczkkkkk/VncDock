@@ -5,7 +5,7 @@ mod store;
 mod vnc;
 use model::*;
 use std::{collections::HashMap, sync::Mutex};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tokio::sync::watch;
 
 pub struct ManagedSession {
@@ -110,6 +110,23 @@ fn save_machine(
             }
         }
     }
+    let cleared = {
+        let mut sessions = lock(&state.sessions);
+        if let Some(s) = sessions.get_mut(&machine.id) {
+            if s.status.phase == "error" {
+                s.status.phase = "idle".into();
+                s.status.detail = String::new();
+                Some(s.status.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(status) = cleared {
+        let _ = app.emit("session", status);
+    }
     Ok(c)
 }
 #[tauri::command]
@@ -169,6 +186,13 @@ fn credential_state(id: String) -> Result<CredentialState, String> {
 #[tauri::command]
 fn forget_credentials(id: String) -> Result<(), String> {
     store::forget(&id)
+}
+#[tauri::command]
+fn forget_credential(id: String, kind: String) -> Result<(), String> {
+    if kind != "ssh" && kind != "vnc" {
+        return Err("无效的凭据类型".into());
+    }
+    store::forget_one(&id, &kind)
 }
 #[tauri::command]
 fn forget_host(
@@ -248,14 +272,18 @@ fn connect_machine(
         return Err("请先确认 SSH 主机指纹".into());
     }
     let mut ssh = zeroize::Zeroizing::new(credentials.ssh_password);
-    let mut vnc = zeroize::Zeroizing::new(credentials.vnc_password);
+    let mut vnc = zeroize::Zeroizing::new(if m.uses_ephemeral_vnc() {
+        String::new()
+    } else {
+        credentials.vnc_password
+    });
     if credentials.use_saved {
         if ssh.is_empty() {
             if let Some(s) = store::password(&id, "ssh")? {
                 *ssh = s
             }
         }
-        if vnc.is_empty() {
+        if !m.uses_ephemeral_vnc() && vnc.is_empty() {
             if let Some(s) = store::password(&id, "vnc")? {
                 *vnc = s
             }
@@ -379,6 +407,7 @@ fn main() {
             discover_viewer,
             credential_state,
             forget_credentials,
+            forget_credential,
             forget_host,
             probe_host,
             trust_host,

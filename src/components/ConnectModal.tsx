@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, ArrowRight, LoaderCircle, ShieldCheck } from "lucide-react";
 import { call, native } from "../api";
-import { Config, Machine } from "../model";
+import { Config, Machine, usesEphemeralVnc } from "../model";
 import { Field, Modal } from "./Modal";
 import { CredentialState, errorMessage } from "./shared";
 
@@ -32,6 +32,7 @@ export function ConnectModal({
   const [working, setWorking] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
 
+  const ephemeralVnc = usesEphemeralVnc(m);
   const trusted =
     m.mode === "direct" || !!config.knownHosts[`[${m.host}]:${m.sshPort}`];
 
@@ -52,14 +53,13 @@ export function ConnectModal({
         setFingerprint("");
         const sshReady =
           m.mode === "direct" || m.auth === "key" || creds.sshSaved || !!ssh;
-        const vncReady =
-          creds.vncSaved || !!vnc || (m.mode === "ssh" && m.autoStart);
+        const vncReady = ephemeralVnc || creds.vncSaved || !!vnc;
         if (sshReady && vncReady) {
           await call("connect_machine", {
             id: m.id,
             credentials: {
               sshPassword: ssh,
-              vncPassword: vnc,
+              vncPassword: ephemeralVnc ? "" : vnc,
               remember,
               useSaved,
             },
@@ -91,7 +91,12 @@ export function ConnectModal({
       }
       await call("connect_machine", {
         id: m.id,
-        credentials: { sshPassword: ssh, vncPassword: vnc, remember, useSaved },
+        credentials: {
+          sshPassword: ssh,
+          vncPassword: ephemeralVnc ? "" : vnc,
+          remember,
+          useSaved,
+        },
       });
       setSsh("");
       setVnc("");
@@ -169,38 +174,38 @@ export function ConnectModal({
               </Field>
             )}
 
-            <Field
-              label="VNC 密码（可选）"
-              hint={
-                vncTruncatedWarn
-                  ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取前 8 位。"
-                  : m.mode === "ssh" && m.autoStart
-                    ? "自动启动模式下可留空，连接时自动生成临时密码。"
+            {!ephemeralVnc && (
+              <Field
+                label="VNC 密码（可选）"
+                hint={
+                  vncTruncatedWarn
+                    ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取前 8 位。"
                     : "留空时将在 Viewer 中手动输入。"
-              }
-            >
-              <input
-                autoFocus={m.mode === "direct"}
-                type="password"
-                value={vnc}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val.length > 8) {
-                    setVncTruncatedWarn(true);
-                    setVnc(val.slice(0, 8));
-                  } else {
-                    setVncTruncatedWarn(false);
-                    setVnc(val);
-                  }
-                }}
-                autoComplete="off"
-                placeholder={
-                  creds.vncSaved && useSaved
-                    ? "留空使用已保存密码"
-                    : "1–8 位 ASCII"
                 }
-              />
-            </Field>
+              >
+                <input
+                  autoFocus={m.mode === "direct"}
+                  type="password"
+                  value={vnc}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val.length > 8) {
+                      setVncTruncatedWarn(true);
+                      setVnc(val.slice(0, 8));
+                    } else {
+                      setVncTruncatedWarn(false);
+                      setVnc(val);
+                    }
+                  }}
+                  autoComplete="off"
+                  placeholder={
+                    creds.vncSaved && useSaved
+                      ? "留空使用已保存密码"
+                      : "1–8 位 ASCII"
+                  }
+                />
+              </Field>
+            )}
 
             <label className="checkbox">
               <input
