@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -17,7 +17,7 @@ import {
   validateMachine,
 } from "../model";
 import { Field, Modal } from "./Modal";
-import { errorMessage } from "./shared";
+import { CredentialState, errorMessage } from "./shared";
 
 export function EditorModal({
   machine,
@@ -39,9 +39,23 @@ export function EditorModal({
   const [m, setM] = useState(machine);
   const [sshPortText, setSshPortText] = useState(String(machine.sshPort));
   const [vncPortText, setVncPortText] = useState(String(machine.vncPort));
+  const [sshPassword, setSshPassword] = useState("");
+  const [vncPassword, setVncPassword] = useState("");
+  const [vncTruncatedWarn, setVncTruncatedWarn] = useState(false);
+  const [savedCreds, setSavedCreds] = useState<CredentialState>({
+    sshSaved: false,
+    vncSaved: false,
+  });
   const [advanced, setAdvanced] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!existing || !native) return;
+    call<CredentialState>("credential_state", { id: machine.id })
+      .then(setSavedCreds)
+      .catch(() => {});
+  }, [existing, machine.id]);
 
   const update = <K extends keyof Machine>(k: K, v: Machine[K]) =>
     setM((s) => ({ ...s, [k]: v }));
@@ -80,6 +94,13 @@ export function EditorModal({
             group: m.group.trim(),
             vncHost: m.vncHost.trim() || "127.0.0.1",
           },
+          credentials:
+            sshPassword || vncPassword
+              ? {
+                  sshPassword: sshPassword || null,
+                  vncPassword: vncPassword || null,
+                }
+              : null,
         }),
       );
     } catch (e) {
@@ -218,6 +239,62 @@ export function EditorModal({
               </label>
             </>
           )}
+
+          <div className="section-heading">登录凭据（存入系统凭据库）</div>
+          <div className="form-grid">
+            {m.mode === "ssh" && (
+              <Field
+                label={m.auth === "key" ? "私钥口令（可选）" : "SSH 密码"}
+              >
+                <input
+                  type="password"
+                  value={sshPassword}
+                  onChange={(e) => setSshPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder={
+                    savedCreds.sshSaved
+                      ? "已保存（留空保持不变）"
+                      : m.auth === "key"
+                        ? "无口令可留空"
+                        : "可选，保存后一键直连"
+                  }
+                />
+              </Field>
+            )}
+            <Field
+              label="VNC 密码（可选）"
+              hint={
+                vncTruncatedWarn
+                  ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取。"
+                  : m.mode === "ssh" && m.autoStart
+                    ? "自动启动模式下留空即可，连接时自动生成临时密码"
+                    : "留空时在 Viewer 中手动输入"
+              }
+            >
+              <input
+                type="password"
+                value={vncPassword}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val.length > 8) {
+                    setVncTruncatedWarn(true);
+                    setVncPassword(val.slice(0, 8));
+                  } else {
+                    setVncTruncatedWarn(false);
+                    setVncPassword(val);
+                  }
+                }}
+                autoComplete="new-password"
+                placeholder={
+                  savedCreds.vncSaved
+                    ? "已保存（留空保持不变）"
+                    : m.mode === "ssh" && m.autoStart
+                      ? "可留空（自动生成）"
+                      : "1–8 位 ASCII"
+                }
+              />
+            </Field>
+          </div>
 
           <Field label="备注">
             <input

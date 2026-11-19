@@ -26,7 +26,7 @@ export function ConnectModal({
   const [ssh, setSsh] = useState("");
   const [vnc, setVnc] = useState("");
   const [vncTruncatedWarn, setVncTruncatedWarn] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [useSaved, setUseSaved] = useState(true);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
@@ -50,6 +50,24 @@ export function ConnectModal({
       try {
         onConfig(await call("trust_host", { id: m.id, fingerprint }));
         setFingerprint("");
+        const sshReady =
+          m.mode === "direct" || m.auth === "key" || creds.sshSaved || !!ssh;
+        const vncReady =
+          creds.vncSaved || !!vnc || (m.mode === "ssh" && m.autoStart);
+        if (sshReady && vncReady) {
+          await call("connect_machine", {
+            id: m.id,
+            credentials: {
+              sshPassword: ssh,
+              vncPassword: vnc,
+              remember,
+              useSaved,
+            },
+          });
+          setSsh("");
+          setVnc("");
+          onStart();
+        }
       } catch (e) {
         setError(errorMessage(e));
       } finally {
@@ -156,7 +174,9 @@ export function ConnectModal({
               hint={
                 vncTruncatedWarn
                   ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取前 8 位。"
-                  : "留空时将在 Viewer 中手动输入。"
+                  : m.mode === "ssh" && m.autoStart
+                    ? "自动启动模式下可留空，连接时自动生成临时密码。"
+                    : "留空时将在 Viewer 中手动输入。"
               }
             >
               <input

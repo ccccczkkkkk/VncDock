@@ -182,7 +182,19 @@ async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
         .await
         .map_err(|_| "远端启动命令超时".to_string())?
 }
-fn startup_script(m: &Machine) -> String {
+fn startup_script(m: &Machine, ephemeral_encoded: Option<[u8; 8]>) -> String {
+    let pass_setup = if let Some(bytes) = ephemeral_encoded {
+        let octal: String = bytes.iter().map(|b| format!("\\0{:03o}", b)).collect();
+        format!(
+            "umask 077\ndesk_pass=\"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\"\nprintf '%b' '{octal}' > \"$desk_pass\"\nchmod 600 \"$desk_pass\"",
+            port = m.vnc_port,
+        )
+    } else {
+        format!(
+            "desk_pass={pass}\nif [ ! -r \"$desk_pass\" ]; then echo '找不到 VNC 密码文件，请先在远端运行 x11vnc -storepasswd，或留空 VNC 密码自动生成'; exit 1; fi",
+            pass = remote_path(&m.remote_password_file),
+        )
+    };
     let script = format!(
         r#"set -eu
 x11vnc_bin=$(command -v x11vnc || true)
@@ -195,8 +207,7 @@ desk_type=$(printf '%s\n' "$desk_env" | sed -n 's/^XDG_SESSION_TYPE=//p' | head 
 if [ "$desk_type" = wayland ]; then echo '当前会话是 Wayland，x11vnc 需要已登录的 X11 桌面'; exit 1; fi
 if [ -z "$desk_display" ]; then desk_display={display}; fi
 if [ -z "$desk_auth" ]; then desk_auth={auth}; fi
-desk_pass={pass}
-if [ ! -r "$desk_pass" ]; then echo '找不到 VNC 密码文件，请先在远端运行 x11vnc -storepasswd'; exit 1; fi
+{pass_setup}
 if [ -z "$desk_auth" ] || [ ! -r "$desk_auth" ]; then echo '找不到图形会话认证文件，请确认已登录桌面并检查 Xauthority 路径'; exit 1; fi
 unit=desklink-vnc-{port}
 if systemctl --user is-active --quiet "$unit.service"; then echo 'DeskLink VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi
@@ -205,7 +216,7 @@ systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.
 "#,
         display = shell_quote(&m.display),
         auth = shell_quote(&m.xauthority),
-        pass = remote_path(&m.remote_password_file),
+        pass_setup = pass_setup,
         port = m.vnc_port
     );
     format!("sh -c {}", shell_quote(&script))
@@ -338,6 +349,7 @@ async fn prepare(
     secrets: ConnectSecrets,
 ) -> Result<Prepared, String> {
     store::validate_viewer(viewer)?;
+    let mut ephemeral_vnc: Option<Zeroizing<String>> = None;
     let (ssh, listener, address, local_port) = if m.mode == "ssh" {
         report(app, &m.id, "authenticating", "正在验证 SSH 身份…", None);
         let ssh = ssh_login(
@@ -367,7 +379,15 @@ async fn prepare(
                 "正在后台启动现有 X11 桌面共享…",
                 None,
             );
-            exec_remote(&ssh, startup_script(m)).await?;
+            let encoded = if secrets.vnc.is_empty() {
+                let rp = vnc::random_password();
+                let enc = vnc::encode_password(&rp)?;
+                ephemeral_vnc = Some(rp);
+                Some(enc)
+            } else {
+                None
+            };
+            exec_remote(&ssh, startup_script(m, encoded)).await?;
             let mut ok = false;
             for _ in 0..8 {
                 tokio::time::sleep(Duration::from_millis(700)).await;
@@ -414,10 +434,13 @@ async fn prepare(
             None,
         )
     };
-    let password_file = if secrets.vnc.is_empty() {
+    let vnc_secret = ephemeral_vnc
+        .as_deref()
+        .map_or(secrets.vnc.as_str(), |v| v.as_str());
+    let password_file = if vnc_secret.is_empty() {
         None
     } else {
-        Some(vnc::PasswordFile::new(&secrets.vnc)?)
+        Some(vnc::PasswordFile::new(vnc_secret)?)
     };
     if secrets.remember && !secrets.ssh.is_empty() {
         store::save_password(&m.id, "ssh", &secrets.ssh)?;

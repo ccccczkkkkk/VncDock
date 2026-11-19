@@ -44,13 +44,27 @@ fn load_config(app: tauri::AppHandle, state: State<AppState>) -> Result<Config, 
     }
     Ok(c)
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveCredentials {
+    ssh_password: Option<String>,
+    vnc_password: Option<String>,
+}
 #[tauri::command]
 fn save_machine(
     app: tauri::AppHandle,
     state: State<AppState>,
     machine: Machine,
+    credentials: Option<SaveCredentials>,
 ) -> Result<Config, String> {
     machine.validate()?;
+    if let Some(ref creds) = credentials {
+        if let Some(ref vnc_pw) = creds.vnc_password {
+            if !vnc_pw.is_empty() {
+                vnc::encode_password(vnc_pw)?;
+            }
+        }
+    }
     let _g = lock(&state.config_lock);
     if lock(&state.sessions)
         .get(&machine.id)
@@ -71,12 +85,12 @@ fn save_machine(
         if old.host != machine.host || old.ssh_port != machine.ssh_port {
             old_host_key = Some(old.host_key());
         }
-        *old = machine;
+        *old = machine.clone();
     } else {
         if c.machines.len() >= 500 {
             return Err("最多支持 500 台机器".into());
         }
-        c.machines.push(machine)
+        c.machines.push(machine.clone())
     }
     if let Some(old_key) = old_host_key {
         if !c.machines.iter().any(|m| m.host_key() == old_key) {
@@ -84,6 +98,18 @@ fn save_machine(
         }
     }
     store::write(&app, &c)?;
+    if let Some(creds) = credentials {
+        if let Some(ssh_pw) = creds.ssh_password {
+            if !ssh_pw.is_empty() {
+                store::save_password(&machine.id, "ssh", &ssh_pw)?;
+            }
+        }
+        if let Some(vnc_pw) = creds.vnc_password {
+            if !vnc_pw.is_empty() {
+                store::save_password(&machine.id, "vnc", &vnc_pw)?;
+            }
+        }
+    }
     Ok(c)
 }
 #[tauri::command]

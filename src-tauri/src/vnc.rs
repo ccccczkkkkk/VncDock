@@ -6,6 +6,17 @@ use std::{fs, path::PathBuf};
 use zeroize::Zeroizing;
 
 // The TigerVNC legacy password-file format is reversible obfuscation, not storage encryption.
+pub fn random_password() -> Zeroizing<String> {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    let s: String = bytes
+        .iter()
+        .take(8)
+        .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
+        .collect();
+    Zeroizing::new(s)
+}
+
 pub fn encode_password(s: &str) -> Result<[u8; 8], String> {
     if !s.is_ascii() || s.len() > 8 || s.is_empty() {
         return Err("自动填写 VNC 密码支持 1–8 位 ASCII 字符；也可留空，在 Viewer 中输入".into());
@@ -107,6 +118,9 @@ mod tests {
             encode_password("password").unwrap(),
             [0xdb, 0xd8, 0x3c, 0xfd, 0x72, 0x7a, 0x14, 0x58]
         );
+        let rp = random_password();
+        assert_eq!(rp.len(), 8);
+        assert!(encode_password(&rp).is_ok());
     }
     #[tokio::test]
     async fn checks_real_rfb_banner() {

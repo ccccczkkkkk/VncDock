@@ -168,7 +168,8 @@ export default function App() {
       });
       const sshReady =
         m.mode === "direct" || m.auth === "key" || saved.sshSaved;
-      if (sshReady && saved.vncSaved) {
+      const vncReady = saved.vncSaved || (m.mode === "ssh" && m.autoStart);
+      if (sshReady && vncReady) {
         await call("connect_machine", {
           id: m.id,
           credentials: {
