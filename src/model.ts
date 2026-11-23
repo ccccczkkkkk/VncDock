@@ -22,11 +22,37 @@ export type Machine = {
 
 export type Settings = { viewerPath: string };
 
+export type HostConfig = {
+  port: number;
+  useFixedPassword: boolean;
+  serverPath: string;
+};
+
+export type HostStatus = {
+  running: boolean;
+  platform: string;
+  desktopEnv: string;
+  backend: string;
+  installed: boolean;
+  port: number;
+  currentPassword: string | null;
+  detail: string;
+  missingTool: string | null;
+  fixedPasswordSaved: boolean;
+};
+
+export const defaultHostConfig = (): HostConfig => ({
+  port: 5900,
+  useFixedPassword: false,
+  serverPath: "",
+});
+
 export type Config = {
   version: number;
   machines: Machine[];
   settings: Settings;
   knownHosts: Record<string, string>;
+  host: HostConfig;
 };
 
 export type Session = {
@@ -110,4 +136,181 @@ export function filterMachines(
         .toLowerCase()
         .includes(q),
   );
+}
+
+export function parseMissingVncTool(
+  detail?: string | null,
+): { tool: string; message: string } | null {
+  if (!detail) return null;
+  const trimmed = detail.trim();
+  const prefix = "MISSING_VNC_TOOL:";
+  if (!trimmed.startsWith(prefix)) return null;
+  const rest = trimmed.slice(prefix.length);
+  const idx = rest.indexOf(":");
+  const tool = (idx >= 0 ? rest.slice(0, idx) : rest).trim();
+  if (!tool) return null;
+  const message =
+    (idx >= 0 ? rest.slice(idx + 1).trim() : "") ||
+    `远端未安装 ${tool}，无法共享桌面`;
+  return { tool, message };
+}
+
+export function normalizeOs(os?: string): "linux" | "windows" | "macos" {
+  const lower = (os ?? "").toLowerCase();
+  if (lower.includes("win")) return "windows";
+  if (lower.includes("mac") || lower.includes("darwin") || lower.includes("osx"))
+    return "macos";
+  return "linux";
+}
+
+export function buildHostShareSnippet(opts: {
+  host?: string;
+  port: number;
+  os: string;
+  name?: string;
+}): string {
+  const payload = {
+    desklink: 1,
+    name: opts.name?.trim() || "本机桌面",
+    os: normalizeOs(opts.os),
+    mode: "direct" as const,
+    host: (opts.host ?? "").trim(),
+    vncPort: Number.isInteger(opts.port) && opts.port > 0 && opts.port < 65536 ? opts.port : 5900,
+  };
+  return JSON.stringify(payload);
+}
+
+export function parseMachineSnippet(raw: string): Machine | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  // 1. JSON snippet (produced by DeskLink or compatible object)
+  if (text.startsWith("{")) {
+    try {
+      const obj = JSON.parse(text) as Record<string, unknown>;
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+      const hasKnownField =
+        "desklink" in obj ||
+        "host" in obj ||
+        "vncPort" in obj ||
+        "sshPort" in obj ||
+        "mode" in obj;
+      if (!hasKnownField) return null;
+
+      const base = newMachine();
+      const mode = obj.mode === "ssh" ? "ssh" : "direct";
+      const os = normalizeOs(typeof obj.os === "string" ? obj.os : base.os);
+      const host = typeof obj.host === "string" ? obj.host.trim() : "";
+      const vncPort =
+        typeof obj.vncPort === "number" &&
+        Number.isInteger(obj.vncPort) &&
+        obj.vncPort > 0 &&
+        obj.vncPort < 65536
+          ? obj.vncPort
+          : typeof obj.port === "number" &&
+              Number.isInteger(obj.port) &&
+              obj.port > 0 &&
+              obj.port < 65536
+            ? obj.port
+            : 5900;
+      const sshPort =
+        typeof obj.sshPort === "number" &&
+        Number.isInteger(obj.sshPort) &&
+        obj.sshPort > 0 &&
+        obj.sshPort < 65536
+          ? obj.sshPort
+          : 22;
+      const name =
+        typeof obj.name === "string" && obj.name.trim()
+          ? obj.name.trim()
+          : host || "远程机器";
+      const username =
+        typeof obj.username === "string" ? obj.username.trim() : "";
+      const group =
+        typeof obj.group === "string" && obj.group.trim()
+          ? obj.group.trim()
+          : base.group;
+      const note = typeof obj.note === "string" ? obj.note.trim() : "";
+
+      return {
+        ...base,
+        name,
+        group,
+        os,
+        host,
+        mode,
+        sshPort,
+        vncPort,
+        username,
+        autoStart: typeof obj.autoStart === "boolean" ? obj.autoStart : false,
+        note,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. desklink:// URI format
+  if (/^desklink:\/\//i.test(text)) {
+    try {
+      const url = new URL(text);
+      const mode = url.hostname.toLowerCase() === "ssh" ? "ssh" : "direct";
+      const params = url.searchParams;
+      const host = (params.get("host") ?? "").trim();
+      const portParam = Number(params.get("port") ?? "");
+      const vncPortParam = Number(params.get("vncPort") ?? "");
+      const sshPortParam = Number(params.get("sshPort") ?? "");
+      const vncPort =
+        Number.isInteger(vncPortParam) && vncPortParam > 0 && vncPortParam < 65536
+          ? vncPortParam
+          : mode === "direct" &&
+              Number.isInteger(portParam) &&
+              portParam > 0 &&
+              portParam < 65536
+            ? portParam
+            : 5900;
+      const sshPort =
+        Number.isInteger(sshPortParam) && sshPortParam > 0 && sshPortParam < 65536
+          ? sshPortParam
+          : mode === "ssh" &&
+              Number.isInteger(portParam) &&
+              portParam > 0 &&
+              portParam < 65536
+            ? portParam
+            : 22;
+      const base = newMachine();
+      return {
+        ...base,
+        name: (params.get("name") ?? "").trim() || host || "远程机器",
+        os: normalizeOs(params.get("os") ?? undefined),
+        mode,
+        host,
+        vncPort,
+        sshPort,
+        username: (params.get("user") ?? params.get("username") ?? "").trim(),
+        note: (params.get("note") ?? "").trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // 3. Simple host:port shorthand (e.g., 100.64.0.5:5900 or my-pc.local:5901)
+  const hostPortMatch = text.match(/^([a-zA-Z0-9._-]+):(\d{1,5})$/);
+  if (hostPortMatch) {
+    const host = hostPortMatch[1];
+    const port = Number(hostPortMatch[2]);
+    if (Number.isInteger(port) && port > 0 && port < 65536) {
+      const base = newMachine();
+      return {
+        ...base,
+        name: host,
+        mode: "direct",
+        host,
+        vncPort: port,
+      };
+    }
+  }
+
+  return null;
 }

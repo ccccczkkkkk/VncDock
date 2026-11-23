@@ -148,7 +148,57 @@ async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, 
     }
     Ok(session)
 }
-async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
+pub fn validate_install_tool(tool: &str) -> Result<&'static str, String> {
+    match tool.trim() {
+        "x11vnc" => Ok("x11vnc"),
+        "wayvnc" => Ok("wayvnc"),
+        "krfb" => Ok("krfb"),
+        _ => Err(format!("不支持自动安装的组件：{tool}")),
+    }
+}
+
+pub fn build_install_script(tool: &str) -> Result<String, String> {
+    let pkg = validate_install_tool(tool)?;
+    let script = format!(
+        r#"set -eu
+if command -v apt-get >/dev/null 2>&1; then
+  sudo -S -p '' env DEBIAN_FRONTEND=noninteractive apt-get update && sudo -S -p '' env DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg}
+elif command -v dnf >/dev/null 2>&1; then
+  sudo -S -p '' dnf install -y {pkg}
+elif command -v pacman >/dev/null 2>&1; then
+  sudo -S -p '' pacman -Sy --noconfirm {pkg}
+else
+  echo '未检测到受支持的包管理器（apt-get / dnf / pacman），请手动安装 {pkg}'
+  exit 1
+fi
+"#
+    );
+    Ok(format!("sh -c {}", shell_quote(&script)))
+}
+
+fn extract_remote_error(prefix: &str, output: &[u8]) -> String {
+    let text = String::from_utf8_lossy(output);
+    let trimmed = text.trim();
+    for line in trimmed.lines() {
+        let l = line.trim();
+        if l.starts_with("MISSING_VNC_TOOL:") {
+            return l.to_string();
+        }
+    }
+    if trimmed.is_empty() {
+        format!("{prefix}（无输出）")
+    } else {
+        format!("{prefix}：{trimmed}")
+    }
+}
+
+async fn exec_remote_with_stdin(
+    ssh: &SshHandle,
+    command: String,
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+    err_prefix: &str,
+) -> Result<String, String> {
     let task = async {
         let mut ch = ssh
             .channel_open_session()
@@ -157,13 +207,17 @@ async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
         ch.exec(true, command.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
+        if let Some(data) = stdin_data {
+            ch.data(data).await.map_err(|e| e.to_string())?;
+            let _ = ch.eof().await;
+        }
         let mut output = Vec::new();
         let mut exit = None;
         while let Some(msg) = ch.wait().await {
             match msg {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    if output.len() < 8192 {
-                        output.extend_from_slice(&data[..data.len().min(8192 - output.len())]);
+                    if output.len() < 16384 {
+                        output.extend_from_slice(&data[..data.len().min(16384 - output.len())]);
                     }
                 }
                 ChannelMsg::ExitStatus { exit_status } => exit = Some(exit_status),
@@ -171,19 +225,57 @@ async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
             }
         }
         if exit != Some(0) {
-            return Err(format!(
-                "启动远端 x11vnc 失败：{}",
-                String::from_utf8_lossy(&output).trim()
-            ));
+            return Err(extract_remote_error(err_prefix, &output));
         }
-        Ok(())
+        Ok(String::from_utf8_lossy(&output).trim().to_string())
     };
-    tokio::time::timeout(Duration::from_secs(20), task)
+    tokio::time::timeout(timeout, task)
         .await
-        .map_err(|_| "远端启动命令超时".to_string())?
+        .map_err(|_| format!("{err_prefix}超时"))?
 }
-fn startup_script(m: &Machine, ephemeral_encoded: Option<[u8; 8]>) -> String {
-    let (pass_setup, unit_pre) = if let Some(bytes) = ephemeral_encoded {
+
+async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
+    exec_remote_with_stdin(
+        ssh,
+        command,
+        None,
+        Duration::from_secs(20),
+        "启动远端桌面共享失败",
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn install_remote_vnc(
+    m: &Machine,
+    ssh_password: &str,
+    pin: &str,
+    tool: &str,
+) -> Result<String, String> {
+    let pkg = validate_install_tool(tool)?;
+    if ssh_password.is_empty() {
+        return Err("请输入远端 SSH / sudo 密码以执行自动安装".into());
+    }
+    let ssh = ssh_login(m, ssh_password, pin).await?;
+    let cmd = build_install_script(pkg)?;
+    let stdin = Zeroizing::new(format!("{ssh_password}\n{ssh_password}\n"));
+    let res = exec_remote_with_stdin(
+        &ssh,
+        cmd,
+        Some(stdin.as_bytes()),
+        Duration::from_secs(180),
+        &format!("远端安装 {pkg} 失败"),
+    )
+    .await;
+    let _ = ssh
+        .disconnect(Disconnect::ByApplication, "Install finished", "en")
+        .await;
+    res?;
+    Ok(format!("已在远端成功安装 {pkg}"))
+}
+
+fn startup_script(m: &Machine, ephemeral: Option<(&str, [u8; 8])>) -> String {
+    let (pass_setup, unit_pre, plain_pw_setup) = if let Some((plain, bytes)) = ephemeral {
         let octal: String = bytes.iter().map(|b| format!("\\0{:03o}", b)).collect();
         (
             format!(
@@ -191,6 +283,7 @@ fn startup_script(m: &Machine, ephemeral_encoded: Option<[u8; 8]>) -> String {
                 port = m.vnc_port,
             ),
             "systemctl --user stop \"$unit.service\" >/dev/null 2>&1 || true".to_string(),
+            format!("desk_plain_pw={}", shell_quote(plain)),
         )
     } else {
         (
@@ -199,23 +292,75 @@ fn startup_script(m: &Machine, ephemeral_encoded: Option<[u8; 8]>) -> String {
                 pass = remote_path(&m.remote_password_file),
             ),
             "if systemctl --user is-active --quiet \"$unit.service\"; then echo 'DeskLink VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi".to_string(),
+            "desk_plain_pw=''".to_string(),
         )
     };
     let script = format!(
         r#"set -eu
-x11vnc_bin=$(command -v x11vnc || true)
-if [ -z "$x11vnc_bin" ]; then echo '请先在远端安装 x11vnc'; exit 1; fi
-command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 x11vnc'; exit 1; }}
 desk_env=$(systemctl --user show-environment 2>/dev/null || true)
 desk_display=$(printf '%s\n' "$desk_env" | sed -n 's/^DISPLAY=//p' | head -n 1)
 desk_auth=$(printf '%s\n' "$desk_env" | sed -n 's/^XAUTHORITY=//p' | head -n 1)
-desk_type=$(printf '%s\n' "$desk_env" | sed -n 's/^XDG_SESSION_TYPE=//p' | head -n 1)
-if [ "$desk_type" = wayland ]; then echo '当前会话是 Wayland，x11vnc 需要已登录的 X11 桌面'; exit 1; fi
+desk_type=$(printf '%s\n' "$desk_env" | sed -n 's/^XDG_SESSION_TYPE=//p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+desk_de=$(printf '%s\n' "$desk_env" | sed -n 's/^XDG_CURRENT_DESKTOP=//p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+unit=desklink-vnc-{port}
+{plain_pw_setup}
+
+if [ "$desk_type" = "wayland" ]; then
+  case "$desk_de" in
+    *gnome*)
+      grdctl_bin=$(command -v grdctl || true)
+      if [ -z "$grdctl_bin" ]; then
+        echo '远端 GNOME 未安装 gnome-remote-desktop (grdctl)，请在系统设置中启用远程桌面'
+        exit 1
+      fi
+      if [ -n "$desk_plain_pw" ]; then
+        "$grdctl_bin" vnc set-password "$desk_plain_pw" >/dev/null 2>&1 || true
+      fi
+      "$grdctl_bin" vnc enable
+      exit 0
+      ;;
+    *kde*|*plasma*)
+      krfb_bin=$(command -v krfb || true)
+      if [ -z "$krfb_bin" ]; then
+        echo 'MISSING_VNC_TOOL:krfb:远端 KDE Wayland 未安装 krfb，无法自动共享桌面'
+        exit 1
+      fi
+      command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 krfb'; exit 1; }}
+      {unit_pre}
+      systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
+      systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.target "$krfb_bin" --nodialog
+      exit 0
+      ;;
+    *)
+      wayvnc_bin=$(command -v wayvnc || true)
+      if [ -z "$wayvnc_bin" ]; then
+        echo 'MISSING_VNC_TOOL:wayvnc:远端 Wayland 桌面未安装 wayvnc，无法自动共享桌面'
+        exit 1
+      fi
+      command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 wayvnc'; exit 1; }}
+      {unit_pre}
+      systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
+      umask 077
+      wayvnc_cfg="${{XDG_RUNTIME_DIR:-/tmp}}/desklink-wayvnc-$(id -u)-{port}.conf"
+      if [ -n "$desk_plain_pw" ]; then
+        printf 'enable_auth=true\nusername=desklink\npassword=%s\n' "$desk_plain_pw" > "$wayvnc_cfg"
+      else
+        printf 'enable_auth=false\n' > "$wayvnc_cfg"
+      fi
+      chmod 600 "$wayvnc_cfg"
+      systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.target "$wayvnc_bin" -C "$wayvnc_cfg" 127.0.0.1 {port}
+      exit 0
+      ;;
+  esac
+fi
+
+x11vnc_bin=$(command -v x11vnc || true)
+if [ -z "$x11vnc_bin" ]; then echo 'MISSING_VNC_TOOL:x11vnc:远端未安装 x11vnc，无法共享 X11 桌面'; exit 1; fi
+command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 x11vnc'; exit 1; }}
 if [ -z "$desk_display" ]; then desk_display={display}; fi
 if [ -z "$desk_auth" ]; then desk_auth={auth}; fi
 {pass_setup}
 if [ -z "$desk_auth" ] || [ ! -r "$desk_auth" ]; then echo '找不到图形会话认证文件，请确认已登录桌面并检查 Xauthority 路径'; exit 1; fi
-unit=desklink-vnc-{port}
 {unit_pre}
 systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
 systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.target "$x11vnc_bin" -display "$desk_display" -auth "$desk_auth" -rfbauth "$desk_pass" -localhost -rfbport {port} -forever -shared -noxdamage
@@ -224,6 +369,7 @@ systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.
         auth = shell_quote(&m.xauthority),
         pass_setup = pass_setup,
         unit_pre = unit_pre,
+        plain_pw_setup = plain_pw_setup,
         port = m.vnc_port
     );
     format!("sh -c {}", shell_quote(&script))
@@ -233,7 +379,7 @@ async fn stop_managed_vnc(ssh: &SshHandle, port: u16) {
     let cmd = format!(
         "sh -c {}",
         shell_quote(&format!(
-            "systemctl --user stop desklink-vnc-{port}.service >/dev/null 2>&1 || true; rm -f \"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\""
+            "systemctl --user stop desklink-vnc-{port}.service >/dev/null 2>&1 || true; rm -f \"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\" \"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-wayvnc-$(id -u)-{port}.conf\""
         ))
     );
     let _ = tokio::time::timeout(Duration::from_secs(3), exec_remote(ssh, cmd)).await;
@@ -400,7 +546,7 @@ async fn prepare(
             );
             let rp = vnc::random_password();
             let enc = vnc::encode_password(&rp)?;
-            exec_remote(&ssh, startup_script(m, Some(enc))).await?;
+            exec_remote(&ssh, startup_script(m, Some((&rp, enc)))).await?;
             let mut last_err = None;
             let mut ok = false;
             for _ in 0..8 {
@@ -668,6 +814,48 @@ mod tests {
         let (m, pin, _, task) = fixture().await;
         assert!(ssh_login(&m, "incorrect", &pin).await.is_err());
         task.abort();
+    }
+    #[test]
+    fn install_tool_allowlist_and_script() {
+        assert_eq!(validate_install_tool("x11vnc").unwrap(), "x11vnc");
+        assert_eq!(validate_install_tool("wayvnc").unwrap(), "wayvnc");
+        assert_eq!(validate_install_tool("krfb").unwrap(), "krfb");
+        assert!(validate_install_tool("x11vnc; rm -rf /").is_err());
+        assert!(validate_install_tool("curl").is_err());
+        let script = build_install_script("wayvnc").unwrap();
+        assert!(script.contains("apt-get"));
+        assert!(script.contains("dnf"));
+        assert!(script.contains("pacman"));
+        assert!(script.contains("sudo -S"));
+        assert!(script.contains("wayvnc"));
+    }
+    #[test]
+    fn startup_script_covers_x11_and_wayland_backends() {
+        let m = test_machine();
+        let enc = vnc::encode_password("Abcd1234").unwrap();
+        let s = startup_script(&m, Some(("Abcd1234", enc)));
+        assert!(s.contains("XDG_SESSION_TYPE"));
+        assert!(s.contains("XDG_CURRENT_DESKTOP"));
+        assert!(s.contains("grdctl"));
+        assert!(s.contains("wayvnc"));
+        assert!(s.contains("krfb"));
+        assert!(s.contains("x11vnc"));
+        assert!(s.contains("MISSING_VNC_TOOL:x11vnc:"));
+        assert!(s.contains("MISSING_VNC_TOOL:wayvnc:"));
+        assert!(s.contains("MISSING_VNC_TOOL:krfb:"));
+    }
+    #[test]
+    fn extract_remote_error_preserves_missing_tool_prefix() {
+        let out = b"some warning\nMISSING_VNC_TOOL:wayvnc:missing wayvnc\n";
+        assert_eq!(
+            extract_remote_error("failed", out),
+            "MISSING_VNC_TOOL:wayvnc:missing wayvnc"
+        );
+        let other = b"permission denied";
+        assert_eq!(
+            extract_remote_error("failed", other),
+            "failed：permission denied"
+        );
     }
     #[tokio::test]
     #[ignore]

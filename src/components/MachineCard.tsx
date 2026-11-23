@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Clock3,
   Copy,
+  Download,
   Ellipsis,
   Folder,
   Globe2,
@@ -15,7 +16,7 @@ import {
   Trash2,
   Unplug,
 } from "lucide-react";
-import { Machine, Session } from "../model";
+import { Machine, Session, parseMissingVncTool } from "../model";
 import { busy, statusLabel } from "./shared";
 
 export function MachineCard({
@@ -31,6 +32,7 @@ export function MachineCard({
   onViewLogs,
   onDelete,
   onCopyHost,
+  onInstallTool,
 }: {
   machine: Machine;
   session?: Session;
@@ -44,6 +46,7 @@ export function MachineCard({
   onViewLogs: () => void;
   onDelete: () => void;
   onCopyHost: () => void;
+  onInstallTool?: (tool: string) => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const isBusy = busy(s);
@@ -223,24 +226,42 @@ export function MachineCard({
         </button>
       </div>
 
-      {s && s.phase !== "idle" && (
-        <div
-          className={`session-detail ${s.phase === "error" ? "error" : ""}`}
-          title={s.detail}
-        >
-          {s.phase === "error" ? <AlertCircle size={13} /> : <Link2 size={13} />}
-          <span>{s.detail}</span>
-          {s.phase === "error" && (
-            <button
-              type="button"
-              className="session-detail-action"
-              onClick={onEdit}
-            >
-              修改配置
-            </button>
-          )}
-        </div>
-      )}
+      {s && s.phase !== "idle" && (() => {
+        const missing =
+          s.phase === "error" ? parseMissingVncTool(s.detail) : null;
+        const displayDetail = missing ? missing.message : s.detail;
+        return (
+          <div
+            className={`session-detail ${s.phase === "error" ? "error" : ""}`}
+            title={displayDetail}
+          >
+            {s.phase === "error" ? <AlertCircle size={13} /> : <Link2 size={13} />}
+            <span>{displayDetail}</span>
+            {s.phase === "error" && (
+              <div className="session-detail-actions">
+                {missing && onInstallTool ? (
+                  <button
+                    type="button"
+                    className="session-detail-install"
+                    onClick={() => onInstallTool(missing.tool)}
+                  >
+                    <Download size={11} />
+                    一键安装 {missing.tool}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="session-detail-action"
+                    onClick={onEdit}
+                  >
+                    修改配置
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </article>
   );
 }

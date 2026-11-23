@@ -6,11 +6,14 @@ import {
   AlertCircle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Cast,
   Check,
   CheckCircle2,
   ChevronRight,
   CircleHelp,
+  ClipboardPaste,
   Clock3,
+  Download,
   Folder,
   LayoutGrid,
   Link2,
@@ -24,31 +27,46 @@ import {
 import { call, native } from "./api";
 import {
   Config,
+  HostStatus,
   Machine,
   Session,
   filterMachines,
   newMachine,
+  parseMachineSnippet,
   usesEphemeralVnc,
 } from "./model";
 import { ActivityView } from "./components/ActivityView";
 import { ConnectModal } from "./components/ConnectModal";
 import { EditorModal } from "./components/EditorModal";
+import { HostView } from "./components/HostView";
 import { MachineCard } from "./components/MachineCard";
-import { Modal } from "./components/Modal";
+import { Field, Modal } from "./components/Modal";
 import { SettingsModal } from "./components/SettingsModal";
 import { CredentialState, Log, busy, errorMessage } from "./components/shared";
 
 export default function App() {
   const [config, setConfig] = useState<Config | null>(null);
+  const [hostStatus, setHostStatus] = useState<HostStatus | null>(null);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [logs, setLogs] = useState<Log[]>([]);
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
-  const [view, setView] = useState<"machines" | "activity">("machines");
+  const [view, setView] = useState<"machines" | "host" | "activity">("machines");
   const [editor, setEditor] = useState<Machine | null>(null);
   const [settings, setSettings] = useState(false);
   const [help, setHelp] = useState(false);
   const [connect, setConnect] = useState<Machine | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [pasteError, setPasteError] = useState("");
+  const [remoteInstall, setRemoteInstall] = useState<{
+    machine: Machine;
+    tool: string;
+    sshSaved: boolean;
+  } | null>(null);
+  const [remoteInstallPw, setRemoteInstallPw] = useState("");
+  const [remoteInstalling, setRemoteInstalling] = useState(false);
+  const [remoteInstallError, setRemoteInstallError] = useState("");
   const [toast, setToast] = useState("");
   const [fatal, setFatal] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
@@ -98,6 +116,12 @@ export default function App() {
       })
       .catch(() => {});
 
+    call<HostStatus>("get_host_status")
+      .then((st) => {
+        if (!disposed) setHostStatus(st);
+      })
+      .catch(() => {});
+
     if (native) {
       listen<Session>("session", (e) =>
         setSessions((s) => ({ ...s, [e.payload.id]: e.payload })),
@@ -108,6 +132,9 @@ export default function App() {
           { ...e.payload, seq: ++logSeq.current },
         ]),
       ).then(add);
+      listen<HostStatus>("host-status", (e) => {
+        if (!disposed) setHostStatus(e.payload);
+      }).then(add);
     }
 
     return () => {
@@ -250,6 +277,87 @@ export default function App() {
     }
   }
 
+  async function openPasteImport() {
+    try {
+      const clip = await navigator.clipboard.readText();
+      const parsed = parseMachineSnippet(clip);
+      if (parsed) {
+        setEditor({ ...parsed, group: group || parsed.group });
+        notify("已从剪贴板解析配置，请核对后保存");
+        return;
+      }
+    } catch {
+      // Clipboard read unavailable or denied; fall back to paste dialog
+    }
+    setPasteText("");
+    setPasteError("");
+    setPasteOpen(true);
+  }
+
+  function submitPasteImport() {
+    const parsed = parseMachineSnippet(pasteText);
+    if (!parsed) {
+      setPasteError("无法识别的格式，请粘贴 DeskLink 连接配置、desklink:// 链接或 IP:端口");
+      return;
+    }
+    setPasteOpen(false);
+    setPasteText("");
+    setPasteError("");
+    setEditor({ ...parsed, group: group || parsed.group });
+    notify("已解析配置，请核对后保存");
+  }
+
+  async function openRemoteInstall(m: Machine, tool: string) {
+    let sshSaved = false;
+    if (native) {
+      try {
+        const saved = await call<CredentialState>("credential_state", {
+          id: m.id,
+        });
+        sshSaved = saved.sshSaved;
+      } catch {
+        sshSaved = false;
+      }
+    }
+    setRemoteInstall({ machine: m, tool, sshSaved });
+    setRemoteInstallPw("");
+    setRemoteInstallError("");
+  }
+
+  async function submitRemoteInstall() {
+    if (!remoteInstall || remoteInstalling) return;
+    if (!remoteInstallPw && !remoteInstall.sshSaved) {
+      setRemoteInstallError("请输入远端 SSH / sudo 登录密码");
+      return;
+    }
+    setRemoteInstalling(true);
+    setRemoteInstallError("");
+    try {
+      const { machine, tool } = remoteInstall;
+      await call<string>("install_remote_vnc", {
+        id: machine.id,
+        sshPassword: remoteInstallPw || null,
+        tool,
+      });
+      setRemoteInstall(null);
+      setRemoteInstallPw("");
+      setSessions((prev) =>
+        prev[machine.id]?.phase === "error"
+          ? {
+              ...prev,
+              [machine.id]: { ...prev[machine.id], phase: "idle", detail: "" },
+            }
+          : prev,
+      );
+      notify(`远端已安装 ${tool}，正在重新连接…`);
+      await startConnection(machine);
+    } catch (e) {
+      setRemoteInstallError(errorMessage(e));
+    } finally {
+      setRemoteInstalling(false);
+    }
+  }
+
   async function confirmQuit() {
     setQuitting(true);
     try {
@@ -321,6 +429,15 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`nav-item ${view === "host" ? "selected" : ""}`}
+            onClick={() => setView("host")}
+          >
+            <Cast size={16} />
+            <span>本机被控</span>
+            {hostStatus?.running && <i className="live-dot" />}
+          </button>
+          <button
+            type="button"
             className={`nav-item ${view === "activity" ? "selected" : ""}`}
             onClick={() => setView("activity")}
           >
@@ -388,7 +505,11 @@ export default function App() {
             <span>DeskLink</span>
             <ChevronRight size={13} />
             <strong>
-              {view === "activity" ? "连接记录" : group || "全部机器"}
+              {view === "activity"
+                ? "连接记录"
+                : view === "host"
+                  ? "本机被控"
+                  : group || "全部机器"}
             </strong>
           </div>
           <div className="topbar-right">
@@ -419,20 +540,34 @@ export default function App() {
 
           <section className="page-title">
             <h1>
-              {view === "activity" ? "连接记录" : group || "全部机器"}
+              {view === "activity"
+                ? "连接记录"
+                : view === "host"
+                  ? "本机被控"
+                  : group || "全部机器"}
               <span className="title-dot">.</span>
             </h1>
             {view === "machines" && (
-              <button
-                type="button"
-                className="primary"
-                onClick={() =>
-                  setEditor({ ...newMachine(), group: group || "我的设备" })
-                }
-              >
-                <Plus size={16} />
-                添加机器
-              </button>
+              <div className="page-title-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={openPasteImport}
+                >
+                  <ClipboardPaste size={15} />
+                  粘贴导入
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() =>
+                    setEditor({ ...newMachine(), group: group || "我的设备" })
+                  }
+                >
+                  <Plus size={16} />
+                  添加机器
+                </button>
+              </div>
             )}
           </section>
 
@@ -519,6 +654,7 @@ export default function App() {
                         onViewLogs={() => setView("activity")}
                         onDelete={() => setDeleteTarget(m)}
                         onCopyHost={() => copyHost(m)}
+                        onInstallTool={(tool) => openRemoteInstall(m, tool)}
                       />
                     ))}
                     {!query && (
@@ -549,6 +685,14 @@ export default function App() {
                 </>
               )}
             </>
+          ) : view === "host" ? (
+            <HostView
+              config={config}
+              status={hostStatus}
+              onConfig={setConfig}
+              onStatus={setHostStatus}
+              notify={notify}
+            />
           ) : (
             <ActivityView
               logs={logs}
@@ -660,14 +804,123 @@ export default function App() {
         </Modal>
       )}
 
+      {pasteOpen && (
+        <Modal
+          title="粘贴导入机器配置"
+          sub="支持从其他 DeskLink「本机被控」复制的配置片段、desklink:// 链接或 IP:端口。"
+          onClose={() => setPasteOpen(false)}
+          onSubmit={submitPasteImport}
+        >
+          <div className="modal-body">
+            <Field label="配置内容">
+              <textarea
+                autoFocus
+                className="paste-textarea"
+                rows={4}
+                value={pasteText}
+                onChange={(e) => {
+                  setPasteText(e.target.value);
+                  if (pasteError) setPasteError("");
+                }}
+                placeholder={'例如：{"desklink":1,"name":"办公室主机","os":"windows","mode":"direct","host":"192.168.1.10","vncPort":5900} 或 192.168.1.10:5900'}
+                spellCheck={false}
+              />
+            </Field>
+            {pasteError && (
+              <div className="error-box" role="alert">
+                <AlertCircle size={16} />
+                {pasteError}
+              </div>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setPasteOpen(false)}
+            >
+              取消
+            </button>
+            <button type="submit" className="primary">
+              <Check size={15} />
+              解析并导入
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {remoteInstall && (
+        <Modal
+          title={`远端一键安装 ${remoteInstall.tool}`}
+          sub={`${remoteInstall.machine.name} (${remoteInstall.machine.username}@${remoteInstall.machine.host})`}
+          onClose={() => !remoteInstalling && setRemoteInstall(null)}
+          onSubmit={submitRemoteInstall}
+        >
+          <div className="modal-body">
+            <div className="info-box">
+              将通过 SSH 在远端主机执行包管理器安装（apt / dnf / pacman），安装完成后自动重试连接。
+            </div>
+            <Field
+              label="远端 SSH / sudo 密码"
+              hint={
+                remoteInstall.sshSaved
+                  ? "已检测到已保存的 SSH 密码，留空将直接使用。"
+                  : "仅用于本次安装，不会被额外记录。"
+              }
+            >
+              <input
+                autoFocus
+                type="password"
+                value={remoteInstallPw}
+                onChange={(e) => setRemoteInstallPw(e.target.value)}
+                autoComplete="off"
+                placeholder={
+                  remoteInstall.sshSaved
+                    ? "留空使用已保存的 SSH 密码"
+                    : "输入远端登录密码"
+                }
+              />
+            </Field>
+            {remoteInstallError && (
+              <div className="error-box" role="alert">
+                <AlertCircle size={16} />
+                {remoteInstallError}
+              </div>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={remoteInstalling}
+              onClick={() => setRemoteInstall(null)}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="primary"
+              disabled={remoteInstalling}
+            >
+              {remoteInstalling ? (
+                <LoaderCircle className="spin" size={14} />
+              ) : (
+                <Download size={14} />
+              )}
+              {remoteInstalling ? "正在安装…" : "安装并重试"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
       {help && (
         <Modal title="使用说明" onClose={() => setHelp(false)}>
           <div className="help-steps">
             {[
               [
                 "01",
-                "远端准备",
-                "Linux 需已登录 X11 桌面并安装 x11vnc；Windows/macOS 需先运行 VNC Server。",
+                "本机被控与远端准备",
+                "可在「本机被控」一键开启本机 VNC 被控（默认每次生成 8 位随机密码）；远端 Linux 支持自动识别 X11 / Wayland 并一键安装缺失工具。",
               ],
               [
                 "02",

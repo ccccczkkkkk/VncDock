@@ -351,6 +351,13 @@ main {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 22px;
+  gap: 12px;
+}
+
+.page-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .page-title h1 {
@@ -802,19 +809,41 @@ main {
   color: #b0554b;
 }
 
-.session-detail-action {
+.session-detail-actions {
   margin-left: auto;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-detail-action {
   flex-shrink: 0;
   font-size: 11px;
   font-weight: 600;
   color: #9e3f35;
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
   background: rgba(176, 85, 75, 0.1);
 }
 
 .session-detail-action:hover {
   background: rgba(176, 85, 75, 0.18);
+}
+
+.session-detail-install {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffffff;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--teal);
+  gap: 4px;
+}
+
+.session-detail-install:hover {
+  background: var(--teal-hover);
 }
 
 .segmented {
@@ -987,8 +1016,29 @@ main {
 }
 
 .field input:focus,
-.field select:focus {
+.field select:focus,
+.paste-textarea:focus {
   border-color: #6ab9a6;
+}
+
+.paste-textarea {
+  display: block;
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid #dbe2e7;
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--ink);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+
+.paste-textarea::placeholder {
+  color: #a6b2ba;
+  font-family: Inter, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
 }
 
 .field input::placeholder {
@@ -1318,6 +1368,236 @@ main {
   color: #997123;
   font-size: 12px;
   margin-bottom: 16px;
+}
+
+/* Host View */
+.host-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.host-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.host-card {
+  background: #ffffff;
+  border: 1px solid #e1e7eb;
+  border-radius: 12px;
+  padding: 20px 22px;
+  box-shadow: 0 1px 3px rgba(20, 38, 52, 0.03);
+}
+
+.host-status-card.running {
+  border-color: #8bc6b2;
+  box-shadow: 0 4px 18px rgba(27, 110, 96, 0.08);
+}
+
+.host-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.host-status-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.host-badge-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: #eff3f6;
+  color: #627582;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.host-badge-icon.active {
+  background: var(--mint);
+  color: var(--teal);
+}
+
+.host-status-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.host-status-heading h2 {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.3px;
+}
+
+.host-status-heading .status {
+  margin-left: 0;
+}
+
+.host-status-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: #6c7e8a;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.host-status-sub .sep {
+  color: #c2cdd4;
+}
+
+.host-status-detail {
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #f5f8fa;
+  border: 1px solid #e7edf1;
+  font-size: 12px;
+  color: #556874;
+  line-height: 1.5;
+}
+
+.host-password-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: #eff8f4;
+  border: 1px solid #cde5da;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.host-password-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f6b58;
+}
+
+.host-password-code {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #14493d;
+  background: #ffffff;
+  border: 1px solid #cde5da;
+  border-radius: 7px;
+  padding: 5px 12px;
+  user-select: all;
+}
+
+.host-password-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-install-banner {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: #fef8eb;
+  border: 1px solid #f0dbb0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.host-install-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: #8f651d;
+}
+
+.host-install-info strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.host-install-info p {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #9c742c;
+}
+
+.host-macos-guide {
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-radius: 9px;
+  background: #f5f8fa;
+  border: 1px solid #e4ebf0;
+}
+
+.host-macos-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: #364a57;
+  margin-bottom: 8px;
+}
+
+.host-macos-guide ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #5b6d79;
+  line-height: 1.65;
+}
+
+.host-card-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.host-card-header h3 {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.host-card-footer {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #eef2f4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.host-share-preview {
+  font-size: 12px;
+  color: #5a6d79;
+  background: #f5f8fa;
+  border: 1px solid #e6ecf0;
+  padding: 5px 10px;
+  border-radius: 6px;
 }
 
 .loading,

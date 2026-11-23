@@ -254,8 +254,8 @@ export function EditorModal({
                   onChange={(e) => update("autoStart", e.target.checked)}
                 />
                 <div>
-                  <strong>自动启动远端 x11vnc</strong>
-                  <small>仅适用于已登录 X11 桌面的 Linux 主机</small>
+                  <strong>自动启动远端桌面服务</strong>
+                  <small>自动适配 Linux X11 (x11vnc) 与 Wayland (wayvnc / GNOME / KDE)</small>
                 </div>
               </label>
             </>

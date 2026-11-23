@@ -1,65 +1,93 @@
 # DeskLink
 
-Local desktop connection manager built with Tauri 2, React, TypeScript and Rust. It manages SSH tunnels and launches the existing TigerVNC Viewer in a separate window. No cloud account, telemetry or synchronization.
+Local remote desktop connection manager and local host controller built with Tauri 2, React, TypeScript and Rust. Designed for private LAN and Tailscale self-use: it manages SSH tunnels, launches TigerVNC Viewer in a separate window, and lets you share the current machine locally without cloud accounts, telemetry or synchronization.
 
-## Run the Windows preview
+## What's New in v0.5.0
 
-Open `outputs/DeskLink.exe`. Windows WebView2 and a separately installed TigerVNC Viewer are required. The initial profile is Hayashi Lab (`hayashilab@100.71.196.18`), using the existing Ubuntu X11 desktop. No credentials are included.
+- **Client + Local Host Mode (Windows / macOS / Linux)**: Switch between managing remote machines and sharing the local desktop. Local host mode defaults to an ephemeral random 8-character ASCII password per session, with an optional fixed password stored in the OS keyring.
+  - **Windows**: Starts/stops a local TigerVNC (`winvnc4.exe`) or TightVNC (`tvnserver.exe`) server with a protected temporary password file and clean shutdown on stop or app exit.
+  - **Linux**: Auto-detects `XDG_SESSION_TYPE` (X11 vs Wayland) and desktop environment (GNOME, wlroots/Sway/Hyprland, KDE) to manage `x11vnc`, `wayvnc`, `grdctl`, or `krfb`, with one-click local installation via `apt-get`, `dnf`, or `pacman`.
+  - **macOS**: Probes local Screen Sharing availability on the configured port and provides concise manual setup guidance (never auto-opens System Settings).
+- **Linux X11 / Wayland Remote Auto-Detection & One-Click Install**: Remote SSH startup automatically detects X11 vs Wayland and selects `x11vnc`, `grdctl` (GNOME), `wayvnc` (wlroots), or `krfb` (KDE). When a required VNC tool is missing on the remote Linux host, the UI offers inline one-click installation over SSH (`apt-get` / `dnf` / `pacman`).
+- **Portable TigerVNC Bundling**: DeskLink discovers `vendor/tigervnc/` adjacent to its executable first before falling back to system installations. Release builds can bundle portable TigerVNC binaries so `outputs/v<version>/` is self-contained.
 
-1. Check the detected TigerVNC path in Settings. The original executable is used so its Windows DPI compatibility setting is preserved.
-2. Click Connect, inspect the SSH host fingerprint, then enter SSH and optional VNC passwords.
-3. Select “save to system credential store” to enable one-click connections next time. Passwords are never placed in connection JSON, logs or process arguments.
-4. Close the Viewer to release the tunnel, or disconnect from the card. Remote applications continue running.
+## Quick Start (Windows)
 
-When migrating from the previous manual commands, stop the old foreground x11vnc process with Ctrl+C before connecting through DeskLink. This stops sharing, not the Ubuntu desktop. DeskLink can then start its own background instance. Existing working VNC servers are otherwise reused without being terminated or reconfigured.
+Open `outputs/v0.5.0/DeskLink.exe`. Windows WebView2 is required. If TigerVNC binaries were bundled under `outputs/v0.5.0/vendor/tigervnc/`, no separate TigerVNC installation is needed; otherwise DeskLink falls back to your installed TigerVNC Viewer.
+
+1. Check the detected TigerVNC path in **Settings** (portable `vendor/tigervnc/` is prioritized automatically).
+2. Click **Connect** on a machine card, verify the SSH host fingerprint, then enter SSH and optional VNC passwords.
+3. Select **Save to system credential store** for one-click reconnection next time. Passwords are never stored in `connections.json`, logs, or process arguments.
+4. Close the Viewer window to release the tunnel, or click **Disconnect** on the card.
+5. To share this machine over LAN or Tailscale, open **Local Host** mode, choose a port (default `5900`), and start sharing with the generated session password (or switch to a saved fixed password).
 
 ## Features
 
 - Machine cards, groups, search, add/edit/duplicate/delete.
-- SSH password or private-key authentication, pinned SHA-256 host fingerprints.
-- SSH local forwarding on dynamically allocated loopback ports; multiple simultaneous machines.
-- Direct VNC for an already configured server (for example Windows over a VPN).
-- Optional on-demand x11vnc startup on Linux using a transient user systemd service.
-- Native OS credential storage through keyring; remember/delete credentials per machine.
-- Optional protected temporary TigerVNC password file, cleaned up when the Viewer exits.
-- Connection states and in-memory diagnostic history; explicit exit confirmation when connections remain open.
-- JSON export/import of machine configuration only. Imported profiles receive fresh IDs; credentials and host trust are not imported.
+- SSH password or private-key authentication with pinned SHA-256 host fingerprints.
+- SSH local forwarding on dynamically allocated loopback ports; multiple simultaneous sessions.
+- Direct VNC mode for already configured servers (e.g. Windows/macOS hosts over LAN or Tailscale).
+- On-demand Linux remote VNC startup with X11/Wayland auto-detection (`x11vnc`, `wayvnc`, `grdctl`, `krfb`) and one-click remote install when missing.
+- Cross-platform local Host mode with random session passwords by default and optional OS-keyring fixed passwords.
+- Native OS credential storage via `keyring` and protected temporary TigerVNC password files cleaned up on exit.
+- Connection states, in-memory diagnostic history, and explicit exit confirmation when sessions or local host are active.
+- JSON export/import of machine profiles only (credentials and host trust are never exported).
 
-## Scope and limits
+## Portable TigerVNC Bundling
 
-- Windows x64 is the first built/tested platform. The platform abstractions support later macOS/Linux builds, but those targets have not been validated in this release.
-- Requires an existing logged-in X11 desktop for x11vnc. Does not create a desktop, unlock a machine, change GDM, configure auto-login, prevent sleep or survive a host reboot without a desktop login.
-- The remote startup command creates `desklink-vnc-<port>.service` with `systemd-run --user`, `-localhost`, `-forever`, and `-shared`; no sudo and no package installation. It prefers DISPLAY/XAUTHORITY from the user systemd environment and falls back to profile settings. The unit is stopped with the graphical session and is not enabled for boot.
-- The SSH mode verifies the RFB banner before launching Viewer. “Viewer opened” means the process was launched; VNC authentication happens in TigerVNC and cannot be conclusively tracked by this manager.
-- Conventional VNC password auto-fill supports 1–8 ASCII bytes. Leave it empty for Viewer-side entry of other authentication types. The legacy file format is reversible, so only OS keyring storage is persistent; a private temporary directory is used for hand-off. An OS/process crash can leave a protected temporary file behind.
-- No keyboard-interactive MFA, proxy/jump-host chains, RDP, tray persistence or automatic reconnect in this version. Close confirmation prevents accidental disconnection. The user can reconnect after a network failure.
-- Config export omits secrets but may include private hostnames, IP addresses and paths. Handle exported files accordingly.
+To create a self-contained portable release folder:
 
-## Local data
+1. Place your platform TigerVNC binaries (e.g. `vncviewer.exe`, `winvnc4.exe` / `tvnserver.exe`, and any required DLLs on Windows; or `vncviewer` on macOS/Linux) in `src-tauri/vendor/tigervnc/`. This directory is git-ignored.
+2. Run the platform build script:
+   - **Windows**: `.\scripts\build.ps1`
+     - Copies `DeskLink.exe` to `outputs\v<version>\DeskLink.exe`.
+     - Copies binaries from `src-tauri\vendor\tigervnc\` first, then falls back to local `Program Files\TigerVNC\` / `TightVNC\` installations if present, into `outputs\v<version>\vendor\tigervnc\`.
+     - Generates `outputs\v<version>\SHA256SUMS.txt` covering `DeskLink.exe` and all bundled TigerVNC files.
+   - **macOS / Linux**: `./scripts/build.sh`
+     - Builds release artifacts into `outputs/v<version>/`, copies `src-tauri/vendor/tigervnc/` if present, and generates `SHA256SUMS.txt`.
 
-Tauri's application configuration directory (`local.desklink.app`) holds `connections.json`. The Settings screen shows the exact path. Credentials are stored under the service name `local.desklink.app`, keyed by machine ID and credential type. Removing a profile also removes its credentials. Changing host/user/auth mode/private key invalidates stored credentials.
+Previous version directories under `outputs/` are preserved and never overwritten.
 
-The environment variable `DESKLINK_DATA_DIR` can redirect configuration into an isolated test directory. Browser preview uses in-memory sample data and cannot perform connections or access credentials.
+## Scope and Limits
 
-## Development
+- Designed for manual LAN / Tailscale host addresses (no automatic Tailscale IP discovery, no cloud relay, no auto-opening OS settings).
+- Requires an active logged-in desktop session for `x11vnc` / `wayvnc`. Does not create a headless desktop, unlock a screen, or survive a reboot without graphical login.
+- Conventional VNC password auto-fill supports 1–8 ASCII bytes. Leave it empty for Viewer-side entry of other authentication types.
+- No keyboard-interactive MFA, proxy/jump-host chains, RDP, tray persistence, or automatic reconnect in this version.
 
-Prerequisites: Node.js, Rust stable, platform Tauri prerequisites (on Windows, MSVC C++ Build Tools and WebView2).
+## Local Data
+
+Tauri's application configuration directory (`local.desklink.app`) stores `connections.json`. Credentials are stored in the OS keyring under service `local.desklink.app` (including `"local-host":"vnc"` when a fixed local host password is enabled). Set `DESKLINK_DATA_DIR` to redirect configuration for isolated testing.
+
+## Development & Build
+
+Prerequisites: Node.js, Rust stable, and Tauri 2 system prerequisites (Windows: MSVC C++ Build Tools + WebView2; macOS: Xcode Command Line Tools; Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`).
+
+### Windows
 
 ```powershell
 npm ci
-npm run tauri dev
-npm run tauri build -- --no-bundle
+.\scripts\build.ps1 -Dev     # Development mode
+.\scripts\build.ps1          # Release build -> outputs\v0.5.0\
 ```
 
-For this workspace, `scripts/build.ps1` locates the project-local Rust installation under `work/`. A development-only loopback registry adapter in `work/` was used to work around sandbox Schannel credentials. It fetches public crates using Node HTTPS with normal certificate verification; it is not part of the application, generated executable, or normal build prerequisites.
+### macOS / Linux
+
+```bash
+npm ci
+./scripts/build.sh --dev     # Development mode
+./scripts/build.sh           # Release build -> outputs/v0.5.0/
+```
+
+### Tests
 
 ```powershell
 npm test
 npm run build
-cargo test --release --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Ignored integration tests can be run explicitly to test native keyring/temp-file permissions and a read-only handshake against the configured lab host:
+Ignored integration tests (native keyring, temp-file permissions, live host handshake):
 
 ```powershell
 cargo test --release --manifest-path src-tauri/Cargo.toml os_keyring_roundtrip -- --ignored
@@ -67,15 +95,13 @@ cargo test --release --manifest-path src-tauri/Cargo.toml private_password_file_
 cargo test --release --manifest-path src-tauri/Cargo.toml live_host_handshake -- --ignored --nocapture
 ```
 
-These tests never require or contain the user's passwords. The SSH integration fixture exercises an actual local SSH server, wrong-password rejection, fingerprint mismatch before credential transmission, RFB validation and bidirectional channel traffic.
+## Source Layout
 
-## Source layout
-
-- `src/App.tsx`, `src/style.css`: application UI.
-- `src/model.ts`: frontend types and validation.
-- `src-tauri/src/main.rs`: Tauri commands and state.
-- `src-tauri/src/connection.rs`: SSH verification/authentication, remote startup and session lifecycle.
-- `src-tauri/src/store.rs`: configuration, OS keyring and Viewer discovery.
-- `src-tauri/src/vnc.rs`: protected temporary password hand-off and RFB banner validation.
-
-TigerVNC is an external dependency, not bundled or modified by this project.
+- `src/App.tsx`, `src/style.css`, `src/components/`: React UI (machine cards, local host panel, settings, dialogs).
+- `src/model.ts`, `src/api.ts`: frontend types, validation, and Tauri IPC bindings.
+- `src-tauri/src/main.rs`: Tauri commands, application state, and lifecycle hooks.
+- `src-tauri/src/host.rs`: cross-platform local Host service (Windows/macOS/Linux).
+- `src-tauri/src/connection.rs`: SSH verification/authentication, X11/Wayland remote startup, one-click install, and session lifecycle.
+- `src-tauri/src/store.rs`: configuration persistence, OS keyring, and portable/system TigerVNC discovery.
+- `src-tauri/src/vnc.rs`: random password generation, protected temporary password hand-off, and RFB banner validation.
+- `scripts/build.ps1`, `scripts/build.sh`: cross-platform dev/release build and portable TigerVNC archiving scripts.

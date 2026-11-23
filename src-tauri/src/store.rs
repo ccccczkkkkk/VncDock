@@ -42,6 +42,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             return Err("机器 ID 重复".into());
         }
     }
+    c.host.validate()?;
     Ok(c)
 }
 pub fn write(app: &AppHandle, c: &Config) -> Result<(), String> {
@@ -83,8 +84,41 @@ pub fn forget(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn discover_viewer() -> Option<String> {
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+fn discover_viewer_from(exe_dir: Option<&Path>) -> Option<String> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe_dir {
+        #[cfg(target_os = "windows")]
+        {
+            paths.push(dir.join("vendor").join("tigervnc").join("vncviewer.exe"));
+            paths.push(dir.join("vncviewer.exe"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            paths.push(dir.join("vendor").join("tigervnc").join("vncviewer"));
+            paths.push(dir.join("vendor").join("tigervnc").join("TigerVNC Viewer"));
+            paths.push(
+                dir.join("vendor")
+                    .join("tigervnc")
+                    .join("TigerVNC Viewer.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("TigerVNC Viewer"),
+            );
+            paths.push(dir.join("vncviewer"));
+        }
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        {
+            paths.push(dir.join("vendor").join("tigervnc").join("vncviewer"));
+            paths.push(dir.join("vendor").join("tigervnc").join("TigerVNC Viewer"));
+            paths.push(dir.join("vncviewer"));
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         for base in [
@@ -128,9 +162,86 @@ pub fn discover_viewer() -> Option<String> {
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
 }
+
+pub fn discover_viewer() -> Option<String> {
+    let exe_dir = current_exe_dir();
+    discover_viewer_from(exe_dir.as_deref())
+}
+
+fn discover_vnc_server_from(exe_dir: Option<&Path>) -> Option<String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(dir) = exe_dir {
+            paths.push(dir.join("vendor").join("tigervnc").join("winvnc4.exe"));
+            paths.push(dir.join("vendor").join("tigervnc").join("tvnserver.exe"));
+            paths.push(dir.join("winvnc4.exe"));
+            paths.push(dir.join("tvnserver.exe"));
+        }
+        for base in [
+            std::env::var_os("ProgramFiles"),
+            std::env::var_os("ProgramFiles(x86)"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let b = PathBuf::from(base);
+            paths.push(b.join("TigerVNC").join("winvnc4.exe"));
+            paths.push(b.join("TightVNC").join("tvnserver.exe"));
+        }
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            for name in ["winvnc4.exe", "tvnserver.exe"] {
+                paths.push(dir.join(name));
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(dir) = exe_dir {
+            paths.push(dir.join("vendor").join("tigervnc").join("x0vncserver"));
+        }
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            for name in ["x11vnc", "x0vncserver", "wayvnc", "grdctl", "krfb"] {
+                paths.push(dir.join(name));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = exe_dir;
+    }
+    paths
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+pub fn discover_vnc_server() -> Option<String> {
+    let exe_dir = current_exe_dir();
+    discover_vnc_server_from(exe_dir.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+pub fn find_in_path(name: &str) -> Option<String> {
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 pub fn validate_viewer(path: &str) -> Result<(), String> {
     if !Path::new(path).is_file() {
         return Err("找不到 TigerVNC Viewer，请在设置中选择程序文件".into());
+    }
+    Ok(())
+}
+
+pub fn validate_server_path(path: &str) -> Result<(), String> {
+    if !Path::new(path).is_file() {
+        return Err("找不到指定的 VNC 服务端程序，请检查路径".into());
     }
     Ok(())
 }
@@ -150,6 +261,30 @@ mod tests {
         let s = serde_json::to_string(&Config::default()).unwrap();
         assert!(!s.contains("sshPassword"));
         assert!(!s.contains("vncPassword"));
+    }
+    #[test]
+    fn bundled_viewer_takes_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = dir.path().join("vendor").join("tigervnc");
+        fs::create_dir_all(&vendor).unwrap();
+        #[cfg(target_os = "windows")]
+        let bundled = vendor.join("vncviewer.exe");
+        #[cfg(not(target_os = "windows"))]
+        let bundled = vendor.join("vncviewer");
+        fs::write(&bundled, b"stub").unwrap();
+        let found = discover_viewer_from(Some(dir.path())).unwrap();
+        assert_eq!(PathBuf::from(found), bundled);
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn bundled_vnc_server_takes_priority_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = dir.path().join("vendor").join("tigervnc");
+        fs::create_dir_all(&vendor).unwrap();
+        let bundled = vendor.join("winvnc4.exe");
+        fs::write(&bundled, b"stub").unwrap();
+        let found = discover_vnc_server_from(Some(dir.path())).unwrap();
+        assert_eq!(PathBuf::from(found), bundled);
     }
 }
 

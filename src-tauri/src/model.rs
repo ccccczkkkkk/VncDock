@@ -108,6 +108,53 @@ impl Machine {
 pub struct Settings {
     pub viewer_path: String,
 }
+fn default_host_port() -> u16 {
+    5900
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostConfig {
+    #[serde(default = "default_host_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub use_fixed_password: bool,
+    #[serde(default)]
+    pub server_path: String,
+}
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            port: default_host_port(),
+            use_fixed_password: false,
+            server_path: String::new(),
+        }
+    }
+}
+impl HostConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.port == 0 {
+            return Err("被控端口不能为 0".into());
+        }
+        if self.server_path.len() > 4096 || self.server_path.contains('\0') {
+            return Err("VNC 服务端路径过长或含有无效字符".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStatus {
+    pub running: bool,
+    pub platform: String,
+    pub desktop_env: String,
+    pub backend: String,
+    pub installed: bool,
+    pub port: u16,
+    pub current_password: Option<String>,
+    pub detail: String,
+    pub missing_tool: Option<String>,
+    pub fixed_password_saved: bool,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -116,6 +163,8 @@ pub struct Config {
     pub settings: Settings,
     #[serde(default)]
     pub known_hosts: HashMap<String, String>,
+    #[serde(default)]
+    pub host: HostConfig,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -124,6 +173,7 @@ impl Default for Config {
             settings: Settings::default(),
             known_hosts: HashMap::new(),
             machines: Vec::new(),
+            host: HostConfig::default(),
         }
     }
 }
@@ -202,5 +252,23 @@ mod tests {
     fn shell_paths_are_literal() {
         assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
         assert_eq!(remote_path("~/a$(x)"), "\"$HOME\"/'a$(x)'");
+    }
+    #[test]
+    fn host_config_defaults_and_validates() {
+        let cfg: Config = serde_json::from_str(
+            r#"{"version":1,"machines":[],"settings":{"viewerPath":""}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.host.port, 5900);
+        assert!(!cfg.host.use_fixed_password);
+        assert!(cfg.host.server_path.is_empty());
+        assert!(cfg.host.validate().is_ok());
+
+        let mut bad = cfg.host.clone();
+        bad.port = 0;
+        assert!(bad.validate().is_err());
+        bad.port = 5901;
+        bad.server_path = "a\0b".into();
+        assert!(bad.validate().is_err());
     }
 }

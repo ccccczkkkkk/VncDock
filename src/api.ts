@@ -1,5 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Config, newMachine } from "./model";
+import {
+  Config,
+  HostConfig,
+  HostStatus,
+  defaultHostConfig,
+  newMachine,
+} from "./model";
 
 export const native = isTauri();
 
@@ -19,7 +25,30 @@ const demo: Config = {
   ],
   settings: { viewerPath: "C:\\Program Files\\TigerVNC\\vncviewer.exe" },
   knownHosts: {},
+  host: defaultHostConfig(),
 };
+
+let demoHostStatus: HostStatus = {
+  running: false,
+  platform: "windows",
+  desktopEnv: "Windows Desktop",
+  backend: "TigerVNC Server",
+  installed: true,
+  port: 5900,
+  currentPassword: null,
+  detail: "浏览器预览模式 · 本机被控未启动",
+  missingTool: null,
+  fixedPasswordSaved: false,
+};
+
+function randomPreviewPassword(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < 8; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
 
 // Browser preview deliberately cannot connect or persist credentials.
 export async function call<T>(
@@ -44,6 +73,58 @@ export async function call<T>(
   if (command === "save_settings") {
     demo.settings = args.settings as Config["settings"];
     return structuredClone(demo) as T;
+  }
+  if (command === "get_host_status") {
+    return structuredClone(demoHostStatus) as T;
+  }
+  if (command === "save_host_config") {
+    const next = args.host as HostConfig;
+    demo.host = { ...next };
+    demoHostStatus.port = next.port;
+    if (typeof args.fixedPassword === "string" && args.fixedPassword.length > 0) {
+      demoHostStatus.fixedPasswordSaved = true;
+    }
+    return structuredClone(demo) as T;
+  }
+  if (command === "start_host") {
+    demoHostStatus = {
+      ...demoHostStatus,
+      running: true,
+      port: demo.host.port,
+      currentPassword: demo.host.useFixedPassword
+        ? null
+        : randomPreviewPassword(),
+      detail: `已在端口 ${demo.host.port} 启动（预览模拟）`,
+    };
+    return structuredClone(demoHostStatus) as T;
+  }
+  if (command === "stop_host") {
+    demoHostStatus = {
+      ...demoHostStatus,
+      running: false,
+      currentPassword: null,
+      detail: "已停止被控服务",
+    };
+    return structuredClone(demoHostStatus) as T;
+  }
+  if (command === "refresh_host_password") {
+    if (!demoHostStatus.running || demo.host.useFixedPassword) {
+      throw new Error("仅在随机密码运行状态下可刷新密码");
+    }
+    demoHostStatus = {
+      ...demoHostStatus,
+      currentPassword: randomPreviewPassword(),
+    };
+    return structuredClone(demoHostStatus) as T;
+  }
+  if (command === "install_local_vnc") {
+    demoHostStatus = {
+      ...demoHostStatus,
+      installed: true,
+      missingTool: null,
+      detail: `已安装 ${String(args.tool ?? "")}（预览模拟）`,
+    };
+    return structuredClone(demoHostStatus) as T;
   }
   if (command === "credential_state")
     return { sshSaved: false, vncSaved: false } as T;

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod connection;
+mod host;
 mod model;
 mod store;
 mod vnc;
@@ -18,6 +19,7 @@ pub struct AppState {
     sessions: Mutex<HashMap<String, ManagedSession>>,
     logs: Mutex<Vec<LogEntry>>,
     probes: Mutex<HashMap<String, String>>,
+    host: host::HostManager,
 }
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -388,6 +390,157 @@ fn data_location(app: tauri::AppHandle) -> Result<String, String> {
         .into())
 }
 
+#[tauri::command]
+async fn get_host_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HostStatus, String> {
+    let cfg = {
+        let _g = lock(&state.config_lock);
+        store::read(&app)?.host
+    };
+    Ok(state.host.status(&cfg).await)
+}
+
+#[tauri::command]
+fn save_host_config(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    host: HostConfig,
+    fixed_password: Option<String>,
+) -> Result<Config, String> {
+    host.validate()?;
+    if !host.server_path.is_empty() {
+        store::validate_server_path(&host.server_path)?;
+    }
+    if let Some(ref pw) = fixed_password {
+        if !pw.is_empty() {
+            vnc::encode_password(pw)?;
+        }
+    }
+    let _g = lock(&state.config_lock);
+    let mut c = store::read(&app)?;
+    c.host = host;
+    store::write(&app, &c)?;
+    if let Some(pw) = fixed_password {
+        if !pw.is_empty() {
+            store::save_password("local-host", "vnc", &pw)?;
+        }
+    }
+    Ok(c)
+}
+
+#[tauri::command]
+async fn start_host(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HostStatus, String> {
+    let cfg = {
+        let _g = lock(&state.config_lock);
+        store::read(&app)?.host
+    };
+    let st = state.host.start(&cfg).await?;
+    let _ = app.emit("host-status", st.clone());
+    Ok(st)
+}
+
+#[tauri::command]
+async fn stop_host(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HostStatus, String> {
+    let cfg = {
+        let _g = lock(&state.config_lock);
+        store::read(&app)?.host
+    };
+    let st = state.host.stop(&cfg).await?;
+    let _ = app.emit("host-status", st.clone());
+    Ok(st)
+}
+
+#[tauri::command]
+async fn refresh_host_password(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HostStatus, String> {
+    let cfg = {
+        let _g = lock(&state.config_lock);
+        store::read(&app)?.host
+    };
+    let st = state.host.refresh_password(&cfg).await?;
+    let _ = app.emit("host-status", st.clone());
+    Ok(st)
+}
+
+#[tauri::command]
+async fn install_local_vnc(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    sudo_password: String,
+    tool: String,
+) -> Result<HostStatus, String> {
+    let cfg = {
+        let _g = lock(&state.config_lock);
+        store::read(&app)?.host
+    };
+    let pw = zeroize::Zeroizing::new(sudo_password);
+    let st = state.host.install_local_vnc(&cfg, &pw, &tool).await?;
+    let _ = app.emit("host-status", st.clone());
+    Ok(st)
+}
+
+#[tauri::command]
+async fn install_remote_vnc(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    ssh_password: Option<String>,
+    tool: String,
+) -> Result<String, String> {
+    let (m, pin) = {
+        let _g = lock(&state.config_lock);
+        let c = store::read(&app)?;
+        let m = c
+            .machines
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+            .ok_or("机器不存在")?;
+        let pin = c
+            .known_hosts
+            .get(&m.host_key())
+            .cloned()
+            .ok_or("请先确认 SSH 主机指纹")?;
+        (m, pin)
+    };
+    let mut pw = zeroize::Zeroizing::new(ssh_password.unwrap_or_default());
+    if pw.is_empty() {
+        if let Some(saved) = store::password(&id, "ssh")? {
+            *pw = saved;
+        }
+    }
+    if pw.is_empty() {
+        return Err("请输入远端 SSH / sudo 密码".into());
+    }
+    connection::report(
+        &app,
+        &id,
+        "preparing",
+        &format!("正在远端安装 {tool}…"),
+        None,
+    );
+    match connection::install_remote_vnc(&m, &pw, &pin, &tool).await {
+        Ok(msg) => {
+            connection::report(&app, &id, "idle", &msg, None);
+            Ok(msg)
+        }
+        Err(e) => {
+            connection::report(&app, &id, "error", &e, None);
+            Err(e)
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -417,7 +570,14 @@ fn main() {
             get_logs,
             export_config,
             import_config,
-            data_location
+            data_location,
+            get_host_status,
+            save_host_config,
+            start_host,
+            stop_host,
+            refresh_host_password,
+            install_local_vnc,
+            install_remote_vnc
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
@@ -425,6 +585,7 @@ fn main() {
                 for s in state.sessions.lock().unwrap().values() {
                     let _ = s.stop.send(true);
                 }
+                state.host.stop_sync();
             }
         })
         .run(tauri::generate_context!())
