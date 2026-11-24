@@ -314,7 +314,7 @@ impl HostManager {
             let detail = if running {
                 format!("macOS 原生「屏幕共享」运行中（端口 {port}），其他设备可通过 VNC 连接本机")
             } else {
-                "请在「系统设置 → 通用 → 共享 → 屏幕共享」中手动开启原生屏幕共享（DeskLink 不会自动修改系统设置）".into()
+                "请在「系统设置 → 通用 → 共享 → 屏幕共享」中手动开启原生屏幕共享（VncDock 不会自动修改系统设置）".into()
             };
             return HostStatus {
                 running,
@@ -450,14 +450,14 @@ impl HostManager {
                         "wayvnc" => {
                             use std::os::unix::fs::PermissionsExt;
                             let dir = tempfile::Builder::new()
-                                .prefix("desklink-wayvnc-")
+                                .prefix("vncdock-wayvnc-")
                                 .tempdir()
                                 .map_err(|e| e.to_string())?;
                             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
                                 .map_err(|e| e.to_string())?;
                             let cfg_path = dir.path().join("wayvnc.conf");
                             let content = format!(
-                                "enable_auth=true\nusername=desklink\npassword={}\n",
+                                "enable_auth=true\nusername=vncdock\npassword={}\n",
                                 &*password
                             );
                             std::fs::write(&cfg_path, content).map_err(|e| e.to_string())?;

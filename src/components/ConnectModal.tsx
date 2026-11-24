@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, ArrowRight, LoaderCircle, ShieldCheck } from "lucide-react";
 import { call, native } from "../api";
+import { useI18n } from "../i18n";
 import { Config, Machine, usesEphemeralVnc } from "../model";
 import { Field, Modal } from "./Modal";
 import { CredentialState, errorMessage } from "./shared";
@@ -18,6 +19,7 @@ export function ConnectModal({
   onClose: () => void;
   onStart: () => void;
 }) {
+  const { t } = useI18n();
   const [creds, setCreds] = useState<CredentialState>({
     sshSaved: false,
     vncSaved: false,
@@ -77,7 +79,7 @@ export function ConnectModal({
     }
 
     if (!native) {
-      setError("请在桌面应用中发起连接");
+      setError(t("connect.desktopOnly"));
       return;
     }
     if (!loaded) return;
@@ -110,7 +112,11 @@ export function ConnectModal({
 
   return (
     <Modal
-      title={fingerprint ? "确认 SSH 主机指纹" : `连接 ${m.name}`}
+      title={
+        fingerprint
+          ? t("connect.titleFingerprint")
+          : t("connect.titleConnect", { name: m.name })
+      }
       sub={
         fingerprint
           ? `${m.host}:${m.sshPort}`
@@ -128,9 +134,7 @@ export function ConnectModal({
               <ShieldCheck size={24} />
             </div>
             <code className="fingerprint">{fingerprint}</code>
-            <p className="muted small-text">
-              核对无误后保存。若日后指纹变化，连接将被自动阻止。
-            </p>
+            <p className="muted small-text">{t("connect.fingerprintHint")}</p>
           </>
         ) : (
           <>
@@ -142,7 +146,7 @@ export function ConnectModal({
                   onChange={(e) => setUseSaved(e.target.checked)}
                 />
                 <div>
-                  <strong>使用已保存凭据</strong>
+                  <strong>{t("connect.useSavedTitle")}</strong>
                   <small>
                     {[
                       creds.sshSaved ? "SSH" : "",
@@ -156,7 +160,13 @@ export function ConnectModal({
             )}
 
             {m.mode === "ssh" && (
-              <Field label={m.auth === "key" ? "私钥口令（可选）" : "SSH 密码"}>
+              <Field
+                label={
+                  m.auth === "key"
+                    ? t("editor.keyPassphrase")
+                    : t("editor.sshPassword")
+                }
+              >
                 <input
                   autoFocus
                   type="password"
@@ -165,10 +175,10 @@ export function ConnectModal({
                   autoComplete="off"
                   placeholder={
                     creds.sshSaved && useSaved
-                      ? "留空使用已保存凭据"
+                      ? t("connect.useSavedPlaceholder")
                       : m.auth === "key"
-                        ? "无口令可留空"
-                        : "输入 SSH 密码"
+                        ? t("editor.keyPassphrasePlaceholder")
+                        : t("connect.enterSshPlaceholder")
                   }
                 />
               </Field>
@@ -176,11 +186,11 @@ export function ConnectModal({
 
             {!ephemeralVnc && (
               <Field
-                label="VNC 密码（可选）"
+                label={t("connect.vncOptionalLabel")}
                 hint={
                   vncTruncatedWarn
-                    ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取前 8 位。"
-                    : "留空时将在 Viewer 中手动输入。"
+                    ? t("connect.vncTruncatedHint")
+                    : t("connect.vncManualHint")
                 }
               >
                 <input
@@ -200,8 +210,8 @@ export function ConnectModal({
                   autoComplete="off"
                   placeholder={
                     creds.vncSaved && useSaved
-                      ? "留空使用已保存密码"
-                      : "1–8 位 ASCII"
+                      ? t("connect.useSavedPwPlaceholder")
+                      : t("editor.vncPasswordPlaceholder")
                   }
                 />
               </Field>
@@ -213,7 +223,7 @@ export function ConnectModal({
                 checked={remember}
                 onChange={(e) => setRemember(e.target.checked)}
               />
-              记住本次输入的密码
+              {t("connect.remember")}
             </label>
           </>
         )}
@@ -233,7 +243,7 @@ export function ConnectModal({
           disabled={working}
           onClick={onClose}
         >
-          取消
+          {t("app.cancel")}
         </button>
         {fingerprint ? (
           <button type="submit" className="primary" disabled={working}>
@@ -242,7 +252,7 @@ export function ConnectModal({
             ) : (
               <ShieldCheck size={15} />
             )}
-            信任并继续
+            {t("connect.trustAndContinue")}
           </button>
         ) : (
           <button
@@ -255,7 +265,11 @@ export function ConnectModal({
             ) : (
               <ArrowRight size={15} />
             )}
-            {working ? "检查中…" : !trusted ? "验证主机" : "连接"}
+            {working
+              ? t("connect.checking")
+              : !trusted
+                ? t("connect.verifyHost")
+                : t("connect.submit")}
           </button>
         )}
       </div>

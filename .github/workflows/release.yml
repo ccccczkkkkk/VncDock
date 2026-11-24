@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+          - platform: macos
+            os: macos-latest
+          - platform: linux-x64
+            os: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build VncDock release binary
+        run: npm run tauri build -- --no-bundle
+
+      - name: Package Windows artifact
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $dest = "release-artifacts/VncDock-windows-x64.exe"
+          Copy-Item -LiteralPath "src-tauri/target/release/vncdock.exe" -Destination $dest -Force
+          $hash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+          Set-Content -LiteralPath "release-artifacts/SHA256SUMS-windows-x64.txt" -Value "$hash  VncDock-windows-x64.exe" -Encoding ASCII
+
+      - name: Package macOS artifact
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p release-artifacts
+          cp src-tauri/target/release/vncdock release-artifacts/VncDock
+          chmod +x release-artifacts/VncDock
+          tar -czf release-artifacts/VncDock-macos.tar.gz -C release-artifacts VncDock
+          rm -f release-artifacts/VncDock
+          (cd release-artifacts && shasum -a 256 VncDock-macos.tar.gz > SHA256SUMS-macos.txt)
+
+      - name: Package Linux artifact
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p release-artifacts
+          cp src-tauri/target/release/vncdock release-artifacts/vncdock
+          chmod +x release-artifacts/vncdock
+          tar -czf release-artifacts/VncDock-linux-x64.tar.gz -C release-artifacts vncdock
+          rm -f release-artifacts/vncdock
+          (cd release-artifacts && sha256sum VncDock-linux-x64.tar.gz > SHA256SUMS-linux-x64.txt)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vncdock-${{ matrix.platform }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS
+        run: |
+          cat dist-artifacts/SHA256SUMS-*.txt | LC_ALL=C sort > dist-artifacts/SHA256SUMS.txt
+          rm -f dist-artifacts/SHA256SUMS-*.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist-artifacts/*

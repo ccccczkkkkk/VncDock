@@ -1,6 +1,6 @@
 {
-  "name": "desklink",
-  "version": "0.5.1",
+  "name": "vncdock",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "scripts": {

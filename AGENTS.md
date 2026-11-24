@@ -1,4 +1,4 @@
-# DeskLink 项目开发规范
+# VncDock 项目开发规范
 
 ## 版本号更新规则
 - 每轮功能修改或 Bug 修复结束时，除非用户明确指定升级主版本（major）或次版本（minor），否则**默认将版本号最后一位（patch）+1**（例如 `0.2.0` -> `0.2.1`）。
@@ -14,4 +14,4 @@
 ## 构建与验证
 - 前端测试与构建：`npm test`、`npm run build`
 - 后端测试（需配置本地工具链环境或使用 `work\cargo`）：`cargo test --manifest-path src-tauri/Cargo.toml`
-- 生成独立客户端：`.\scripts\build.ps1`，产物会按 `src-tauri/tauri.conf.json` 中的版本号归档至 `outputs\v<version>\DeskLink.exe`（不覆盖历史版本）。
+- 生成独立客户端：`.\scripts\build.ps1`，产物会按 `src-tauri/tauri.conf.json` 中的版本号归档至 `outputs\v<version>\VncDock.exe`（不覆盖历史版本）。

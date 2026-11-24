@@ -40,7 +40,7 @@ impl PasswordFile {
     pub fn new(secret: &str) -> Result<Self, String> {
         let encoded = encode_password(secret)?;
         let dir = tempfile::Builder::new()
-            .prefix("desklink-vnc-")
+            .prefix("vncdock-vnc-")
             .tempdir()
             .map_err(|e| e.to_string())?;
         #[cfg(unix)]

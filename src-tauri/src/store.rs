@@ -59,7 +59,15 @@ pub fn ensure_embedded_viewer(app: &AppHandle) -> Option<String> {
 }
 
 pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = if let Ok(p) = std::env::var("DESKLINK_DATA_DIR") {
+    let dir = if let Some(p) = std::env::var("VNCDOCK_DATA_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(p)
+    } else if let Some(p) = std::env::var("DESKLINK_DATA_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
         PathBuf::from(p)
     } else {
         app.path().app_config_dir().map_err(|e| e.to_string())?
@@ -109,7 +117,7 @@ pub fn write(app: &AppHandle, c: &Config) -> Result<(), String> {
     Ok(())
 }
 pub fn credential(id: &str, kind: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("local.desklink.app", &format!("{id}:{kind}"))
+    keyring::Entry::new("local.vncdock.app", &format!("{id}:{kind}"))
         .map_err(|e| format!("凭据库不可用：{e}"))
 }
 pub fn password(id: &str, kind: &str) -> Result<Option<String>, String> {

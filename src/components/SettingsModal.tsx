@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, Check, Search } from "lucide-react";
 import { call, native } from "../api";
+import { Lang, useI18n } from "../i18n";
 import { Config } from "../model";
 import { Field, Modal } from "./Modal";
 import { errorMessage } from "./shared";
@@ -15,7 +16,13 @@ export function SettingsModal({
   onClose: () => void;
   onSave: (c: Config) => void;
 }) {
+  const { lang, setLang, t } = useI18n();
   const [path, setPath] = useState(config.settings.viewerPath);
+  const [selectedLang, setSelectedLang] = useState<Lang>(
+    config.settings.language === "zh" || config.settings.language === "en"
+      ? config.settings.language
+      : lang,
+  );
   const [location, setLocation] = useState("");
   const [error, setError] = useState("");
 
@@ -28,25 +35,44 @@ export function SettingsModal({
   async function submit() {
     setError("");
     try {
-      onSave(
-        await call("save_settings", {
-          settings: { viewerPath: path.trim() },
-        }),
-      );
+      const updated = await call<Config>("save_settings", {
+        settings: { viewerPath: path.trim(), language: selectedLang },
+      });
+      setLang(selectedLang);
+      onSave(updated);
     } catch (e) {
       setError(errorMessage(e));
     }
   }
 
   return (
-    <Modal title="应用设置" onClose={onClose} onSubmit={submit}>
+    <Modal title={t("settings.title")} onClose={onClose} onSubmit={submit}>
       <div className="modal-body">
-        <Field label="TigerVNC Viewer 路径">
+        <Field label={t("settings.language")}>
+          <div className="segmented">
+            <button
+              type="button"
+              className={selectedLang === "zh" ? "active" : ""}
+              onClick={() => setSelectedLang("zh")}
+            >
+              {t("settings.langZh")}
+            </button>
+            <button
+              type="button"
+              className={selectedLang === "en" ? "active" : ""}
+              onClick={() => setSelectedLang("en")}
+            >
+              {t("settings.langEn")}
+            </button>
+          </div>
+        </Field>
+
+        <Field label={t("settings.viewerPath")}>
           <div className="input-action">
             <input
               value={path}
               onChange={(e) => setPath(e.target.value)}
-              placeholder="选择 vncviewer 可执行文件"
+              placeholder={t("settings.viewerPlaceholder")}
             />
             <button
               type="button"
@@ -57,7 +83,7 @@ export function SettingsModal({
                 if (p) setPath(p);
               }}
             >
-              浏览
+              {t("app.browse")}
             </button>
           </div>
         </Field>
@@ -71,7 +97,7 @@ export function SettingsModal({
                 setPath(p);
                 setError("");
               } else {
-                setError("未自动检测到 TigerVNC Viewer，请手动选择");
+                setError(t("settings.viewerNotFound"));
               }
             } catch (e) {
               setError(errorMessage(e));
@@ -79,11 +105,11 @@ export function SettingsModal({
           }}
         >
           <Search size={14} />
-          自动查找
+          {t("settings.autoDetect")}
         </button>
 
         <div className="section-heading" style={{ marginTop: 20 }}>
-          本地配置目录
+          {t("settings.dataDir")}
         </div>
         <code className="path-box">{location || "…"}</code>
 
@@ -97,11 +123,11 @@ export function SettingsModal({
 
       <div className="modal-actions">
         <button type="button" className="secondary" onClick={onClose}>
-          取消
+          {t("app.cancel")}
         </button>
         <button type="submit" className="primary">
           <Check size={15} />
-          保存
+          {t("app.save")}
         </button>
       </div>
     </Modal>

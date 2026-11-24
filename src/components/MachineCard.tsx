@@ -16,6 +16,7 @@ import {
   Trash2,
   Unplug,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { Machine, Session, parseMissingVncTool } from "../model";
 import { busy, statusLabel } from "./shared";
 
@@ -48,6 +49,7 @@ export function MachineCard({
   onCopyHost: () => void;
   onInstallTool?: (tool: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const isBusy = busy(s);
   const opened = s?.phase === "viewer_running";
@@ -90,13 +92,13 @@ export function MachineCard({
           }`}
         >
           <span />
-          {statusLabel(s)}
+          {statusLabel(s, lang)}
         </span>
         <div className="card-menu" ref={menuRef}>
           <button
             type="button"
             className="icon-btn"
-            aria-label={`管理 ${m.name}`}
+            aria-label={t("card.manageAria", { name: m.name })}
             aria-expanded={menuOpen}
             onClick={onToggleMenu}
           >
@@ -112,7 +114,7 @@ export function MachineCard({
                 }}
               >
                 <Settings2 size={14} />
-                编辑
+                {t("card.edit")}
               </button>
               <button
                 type="button"
@@ -122,7 +124,7 @@ export function MachineCard({
                 }}
               >
                 <Copy size={14} />
-                复制
+                {t("card.duplicate")}
               </button>
               <button
                 type="button"
@@ -132,7 +134,7 @@ export function MachineCard({
                 }}
               >
                 <Clock3 size={14} />
-                日志
+                {t("card.logs")}
               </button>
               <button
                 type="button"
@@ -144,7 +146,7 @@ export function MachineCard({
                 }}
               >
                 <Trash2 size={14} />
-                删除
+                {t("card.delete")}
               </button>
             </div>
           )}
@@ -165,7 +167,7 @@ export function MachineCard({
       <button
         type="button"
         className="connection-address"
-        title="点击复制地址"
+        title={t("card.copyHostTitle")}
         onClick={onCopyHost}
       >
         <span className="tiny-dot" />
@@ -176,11 +178,11 @@ export function MachineCard({
       <div className="card-details">
         <span>
           <Folder size={12} />
-          {m.group || "未分组"}
+          {m.group || t("app.ungrouped")}
         </span>
         <span>
           {m.mode === "ssh" ? <LockKeyhole size={12} /> : <Globe2 size={12} />}
-          {m.mode === "ssh" ? "SSH + VNC" : "VNC 直连"}
+          {m.mode === "ssh" ? t("card.modeSsh") : t("card.modeDirect")}
         </span>
       </div>
 
@@ -196,7 +198,7 @@ export function MachineCard({
           ) : (
             <>
               <Monitor size={13} />
-              <span className="user-name">直连</span>
+              <span className="user-name">{t("card.directLabel")}</span>
             </>
           )}
         </span>
@@ -209,17 +211,17 @@ export function MachineCard({
             opened ? (
               <>
                 <Unplug size={14} />
-                断开
+                {t("card.disconnect")}
               </>
             ) : (
               <>
                 <LoaderCircle className="spin" size={14} />
-                取消
+                {t("card.cancel")}
               </>
             )
           ) : (
             <>
-              连接
+              {t("card.connect")}
               <ArrowRight size={15} />
             </>
           )}
@@ -228,7 +230,7 @@ export function MachineCard({
 
       {s && s.phase !== "idle" && (() => {
         const missing =
-          s.phase === "error" ? parseMissingVncTool(s.detail) : null;
+          s.phase === "error" ? parseMissingVncTool(s.detail, lang) : null;
         const displayDetail = missing ? missing.message : s.detail;
         return (
           <div
@@ -246,7 +248,7 @@ export function MachineCard({
                     onClick={() => onInstallTool(missing.tool)}
                   >
                     <Download size={11} />
-                    一键安装 {missing.tool}
+                    {t("card.installTool", { tool: missing.tool })}
                   </button>
                 ) : (
                   <button
@@ -254,7 +256,7 @@ export function MachineCard({
                     className="session-detail-action"
                     onClick={onEdit}
                   >
-                    修改配置
+                    {t("card.editConfig")}
                   </button>
                 )}
               </div>

@@ -1,6 +1,6 @@
 [package]
-name = "desklink"
-version = "0.5.1"
+name = "vncdock"
+version = "0.5.2"
 description = "Local remote desktop connection manager"
 edition = "2021"
 

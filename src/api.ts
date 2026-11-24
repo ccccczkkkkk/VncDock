@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { detectInitialLang, translate } from "./i18n";
 import {
   Config,
   HostConfig,
@@ -16,14 +17,17 @@ const demo: Config = {
       ...newMachine(),
       id: "demo-linux",
       name: "Ubuntu Workstation",
-      group: "实验室",
+      group: "Lab",
       host: "192.168.10.24",
       username: "ubuntu",
       autoStart: true,
       note: "X11 · 5900",
     },
   ],
-  settings: { viewerPath: "C:\\Program Files\\TigerVNC\\vncviewer.exe" },
+  settings: {
+    viewerPath: "C:\\Program Files\\TigerVNC\\vncviewer.exe",
+    language: "",
+  },
   knownHosts: {},
   host: defaultHostConfig(),
 };
@@ -36,10 +40,14 @@ let demoHostStatus: HostStatus = {
   installed: true,
   port: 5900,
   currentPassword: null,
-  detail: "浏览器预览模式 · 本机被控未启动",
+  detail: "",
   missingTool: null,
   fixedPasswordSaved: false,
 };
+
+function currentDemoLang() {
+  return detectInitialLang(demo.settings.language);
+}
 
 function randomPreviewPassword(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -56,9 +64,11 @@ export async function call<T>(
   args: Record<string, unknown> = {},
 ): Promise<T> {
   if (native) return invoke<T>(command, args);
+  const lang = currentDemoLang();
   if (command === "load_config") return structuredClone(demo) as T;
   if (command === "get_sessions" || command === "get_logs") return [] as T;
-  if (command === "data_location") return "浏览器预览 · 数据不写入磁盘" as T;
+  if (command === "data_location")
+    return translate(lang, "api.previewDataLocation") as T;
   if (command === "save_machine") {
     const m = args.machine as Config["machines"][number];
     const idx = demo.machines.findIndex((x) => x.id === m.id);
@@ -75,7 +85,11 @@ export async function call<T>(
     return structuredClone(demo) as T;
   }
   if (command === "get_host_status") {
-    return structuredClone(demoHostStatus) as T;
+    return structuredClone({
+      ...demoHostStatus,
+      detail:
+        demoHostStatus.detail || translate(lang, "api.previewHostDetail"),
+    }) as T;
   }
   if (command === "save_host_config") {
     const next = args.host as HostConfig;
@@ -94,7 +108,7 @@ export async function call<T>(
       currentPassword: demo.host.useFixedPassword
         ? null
         : randomPreviewPassword(),
-      detail: `已在端口 ${demo.host.port} 启动（预览模拟）`,
+      detail: translate(lang, "api.previewStarted", { port: demo.host.port }),
     };
     return structuredClone(demoHostStatus) as T;
   }
@@ -103,13 +117,13 @@ export async function call<T>(
       ...demoHostStatus,
       running: false,
       currentPassword: null,
-      detail: "已停止被控服务",
+      detail: translate(lang, "api.previewStopped"),
     };
     return structuredClone(demoHostStatus) as T;
   }
   if (command === "refresh_host_password") {
     if (!demoHostStatus.running || demo.host.useFixedPassword) {
-      throw new Error("仅在随机密码运行状态下可刷新密码");
+      throw new Error(translate(lang, "api.previewRefreshError"));
     }
     demoHostStatus = {
       ...demoHostStatus,
@@ -122,7 +136,9 @@ export async function call<T>(
       ...demoHostStatus,
       installed: true,
       missingTool: null,
-      detail: `已安装 ${String(args.tool ?? "")}（预览模拟）`,
+      detail: translate(lang, "api.previewInstalled", {
+        tool: String(args.tool ?? ""),
+      }),
     };
     return structuredClone(demoHostStatus) as T;
   }
@@ -130,5 +146,5 @@ export async function call<T>(
     return { sshSaved: false, vncSaved: false } as T;
   if (command === "forget_credential" || command === "forget_credentials")
     return undefined as T;
-  throw new Error("请在桌面应用中执行此操作");
+  throw new Error(translate(lang, "api.desktopOnly"));
 }

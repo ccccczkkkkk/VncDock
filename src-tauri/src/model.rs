@@ -107,6 +107,8 @@ impl Machine {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub viewer_path: String,
+    #[serde(default)]
+    pub language: String,
 }
 fn default_host_port() -> u16 {
     5900
@@ -262,6 +264,7 @@ mod tests {
         assert_eq!(cfg.host.port, 5900);
         assert!(!cfg.host.use_fixed_password);
         assert!(cfg.host.server_path.is_empty());
+        assert!(cfg.settings.language.is_empty());
         assert!(cfg.host.validate().is_ok());
 
         let mut bad = cfg.host.clone();

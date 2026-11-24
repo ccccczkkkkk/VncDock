@@ -15,6 +15,7 @@ import {
   Clock3,
   Download,
   Folder,
+  Languages,
   LayoutGrid,
   Link2,
   LoaderCircle,
@@ -25,6 +26,14 @@ import {
   X,
 } from "lucide-react";
 import { call, native } from "./api";
+import {
+  I18nContext,
+  Lang,
+  MessageKey,
+  applyLangToDocument,
+  detectInitialLang,
+  translate,
+} from "./i18n";
 import {
   Config,
   HostStatus,
@@ -45,6 +54,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { CredentialState, Log, busy, errorMessage } from "./components/shared";
 
 export default function App() {
+  const [lang, setLangState] = useState<Lang>(() => detectInitialLang());
   const [config, setConfig] = useState<Config | null>(null);
   const [hostStatus, setHostStatus] = useState<HostStatus | null>(null);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
@@ -78,8 +88,44 @@ export default function App() {
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
 
+  const setLang = (next: Lang) => {
+    setLangState(next);
+    applyLangToDocument(next);
+  };
+
+  const t = (key: MessageKey, vars?: Record<string, string | number>) =>
+    translate(lang, key, vars);
+
+  const i18nValue = useMemo(
+    () => ({
+      lang,
+      setLang,
+      t: (key: MessageKey, vars?: Record<string, string | number>) =>
+        translate(lang, key, vars),
+    }),
+    [lang],
+  );
+
+  useEffect(() => {
+    applyLangToDocument(lang);
+  }, [lang]);
+
   function notify(s: string) {
     setToast(s);
+  }
+
+  async function toggleQuickLang() {
+    const next: Lang = lang === "zh" ? "en" : "zh";
+    setLang(next);
+    if (!config) return;
+    try {
+      const updated = await call<Config>("save_settings", {
+        settings: { ...config.settings, language: next },
+      });
+      setConfig(updated);
+    } catch {
+      // Already applied locally and saved to localStorage
+    }
   }
 
   useEffect(() => {
@@ -98,7 +144,12 @@ export default function App() {
 
     call<Config>("load_config")
       .then((c) => {
-        if (!disposed) setConfig(c);
+        if (!disposed) {
+          setConfig(c);
+          const resolved = detectInitialLang(c.settings.language);
+          setLangState(resolved);
+          applyLangToDocument(resolved);
+        }
       })
       .catch((e) => setFatal(errorMessage(e)));
 
@@ -220,7 +271,7 @@ export default function App() {
                 [m.id]: {
                   id: m.id,
                   phase: "connecting",
-                  detail: "正在连接…",
+                  detail: t("app.connectingDetail"),
                   startedAt: Date.now(),
                 },
               },
@@ -236,14 +287,14 @@ export default function App() {
 
   async function exportConfig() {
     try {
-      if (!native) throw Error("请在桌面应用中导出");
+      if (!native) throw Error(t("app.desktopOnlyExport"));
       const path = await save({
-        defaultPath: "desklink-machines.json",
-        filters: [{ name: "JSON 配置", extensions: ["json"] }],
+        defaultPath: "vncdock-machines.json",
+        filters: [{ name: t("app.jsonFilterName"), extensions: ["json"] }],
       });
       if (path) {
         await call("export_config", { path });
-        notify("已导出配置");
+        notify(t("app.exported"));
       }
     } catch (e) {
       notify(errorMessage(e));
@@ -252,14 +303,14 @@ export default function App() {
 
   async function importConfig() {
     try {
-      if (!native) throw Error("请在桌面应用中导入");
+      if (!native) throw Error(t("app.desktopOnlyImport"));
       const path = await open({
-        filters: [{ name: "JSON 配置", extensions: ["json"] }],
+        filters: [{ name: t("app.jsonFilterName"), extensions: ["json"] }],
         multiple: false,
       });
       if (path) {
         setConfig(await call("import_config", { path }));
-        notify("已导入配置");
+        notify(t("app.imported"));
       }
     } catch (e) {
       notify(errorMessage(e));
@@ -271,7 +322,7 @@ export default function App() {
     const text = `${m.host}:${port}`;
     try {
       await navigator.clipboard.writeText(text);
-      notify(`已复制 ${text}`);
+      notify(t("app.copied", { text }));
     } catch {
       notify(text);
     }
@@ -283,7 +334,7 @@ export default function App() {
       const parsed = parseMachineSnippet(clip);
       if (parsed) {
         setEditor({ ...parsed, group: group || parsed.group });
-        notify("已从剪贴板解析配置，请核对后保存");
+        notify(t("paste.parsedClipboard"));
         return;
       }
     } catch {
@@ -297,14 +348,14 @@ export default function App() {
   function submitPasteImport() {
     const parsed = parseMachineSnippet(pasteText);
     if (!parsed) {
-      setPasteError("无法识别的格式，请粘贴 DeskLink 连接配置、desklink:// 链接或 IP:端口");
+      setPasteError(t("paste.invalid"));
       return;
     }
     setPasteOpen(false);
     setPasteText("");
     setPasteError("");
     setEditor({ ...parsed, group: group || parsed.group });
-    notify("已解析配置，请核对后保存");
+    notify(t("paste.parsed"));
   }
 
   async function openRemoteInstall(m: Machine, tool: string) {
@@ -327,7 +378,7 @@ export default function App() {
   async function submitRemoteInstall() {
     if (!remoteInstall || remoteInstalling) return;
     if (!remoteInstallPw && !remoteInstall.sshSaved) {
-      setRemoteInstallError("请输入远端 SSH / sudo 登录密码");
+      setRemoteInstallError(t("remoteInstall.pwRequired"));
       return;
     }
     setRemoteInstalling(true);
@@ -349,7 +400,7 @@ export default function App() {
             }
           : prev,
       );
-      notify(`远端已安装 ${tool}，正在重新连接…`);
+      notify(t("remoteInstall.success", { tool }));
       await startConnection(machine);
     } catch (e) {
       setRemoteInstallError(errorMessage(e));
@@ -382,14 +433,14 @@ export default function App() {
     return (
       <div className="fatal">
         <AlertCircle />
-        <h2>无法读取本地配置</h2>
+        <h2>{t("app.fatalTitle")}</h2>
         <p>{fatal}</p>
         <button
           type="button"
           className="primary"
           onClick={() => location.reload()}
         >
-          重试
+          {t("app.retry")}
         </button>
       </div>
     );
@@ -399,609 +450,618 @@ export default function App() {
     return (
       <div className="loading">
         <LoaderCircle className="spin" size={18} />
-        <span>正在启动…</span>
+        <span>{t("app.starting")}</span>
       </div>
     );
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">
-            <Link2 size={19} />
-          </span>
-          <span className="brand-name">DeskLink</span>
-        </div>
+    <I18nContext.Provider value={i18nValue}>
+      <div className="app-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <span className="brand-mark">
+              <Link2 size={19} />
+            </span>
+            <span className="brand-name">{t("app.name")}</span>
+          </div>
 
-        <nav className="nav-section">
-          <button
-            type="button"
-            className={`nav-item ${view === "machines" && !group ? "selected" : ""}`}
-            onClick={() => {
-              setView("machines");
-              setGroup("");
-            }}
-          >
-            <LayoutGrid size={16} />
-            <span>全部机器</span>
-            <span className="count">{config.machines.length}</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${view === "host" ? "selected" : ""}`}
-            onClick={() => setView("host")}
-          >
-            <Cast size={16} />
-            <span>本机被控</span>
-            {hostStatus?.running && <i className="live-dot" />}
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${view === "activity" ? "selected" : ""}`}
-            onClick={() => setView("activity")}
-          >
-            <Clock3 size={16} />
-            <span>连接记录</span>
-            {activeCount > 0 && <i className="live-dot" />}
-          </button>
-        </nav>
-
-        <div className="nav-label group-label">
-          <span>分组</span>
-          <button
-            type="button"
-            className="tiny"
-            aria-label="添加机器"
-            onClick={() => setEditor(newMachine())}
-          >
-            <Plus size={14} />
-          </button>
-        </div>
-
-        <div className="group-list">
-          {groups.map((g) => (
+          <nav className="nav-section">
             <button
               type="button"
-              key={g}
-              className={`nav-item ${group === g && view === "machines" ? "selected" : ""}`}
+              className={`nav-item ${view === "machines" && !group ? "selected" : ""}`}
               onClick={() => {
-                setGroup(g);
                 setView("machines");
+                setGroup("");
               }}
             >
-              <Folder size={15} />
-              <span className="nav-text">{g}</span>
-              <span className="group-count">
-                {config.machines.filter((m) => m.group === g).length}
-              </span>
+              <LayoutGrid size={16} />
+              <span>{t("nav.allMachines")}</span>
+              <span className="count">{config.machines.length}</span>
             </button>
-          ))}
-        </div>
-
-        <div className="sidebar-bottom">
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => setSettings(true)}
-          >
-            <Settings2 size={16} />
-            <span>设置</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => setHelp(true)}
-          >
-            <CircleHelp size={16} />
-            <span>使用说明</span>
-          </button>
-        </div>
-      </aside>
-
-      <main>
-        <header className="topbar">
-          <div className="breadcrumb">
-            <span>DeskLink</span>
-            <ChevronRight size={13} />
-            <strong>
-              {view === "activity"
-                ? "连接记录"
-                : view === "host"
-                  ? "本机被控"
-                  : group || "全部机器"}
-            </strong>
-          </div>
-          <div className="topbar-right">
-            {activeCount > 0 && (
-              <span className="status-pill active">
-                <span className="dot" />
-                {activeCount} 个活动连接
-              </span>
-            )}
             <button
               type="button"
-              className={`status-pill ${config.settings.viewerPath ? "ready" : "warn"}`}
-              onClick={() => setSettings(true)}
-              title={config.settings.viewerPath || "点击配置 TigerVNC Viewer"}
+              className={`nav-item ${view === "host" ? "selected" : ""}`}
+              onClick={() => setView("host")}
             >
-              <span className="dot" />
-              {config.settings.viewerPath ? "TigerVNC 就绪" : "未配置 Viewer"}
+              <Cast size={16} />
+              <span>{t("nav.host")}</span>
+              {hostStatus?.running && <i className="live-dot" />}
+            </button>
+            <button
+              type="button"
+              className={`nav-item ${view === "activity" ? "selected" : ""}`}
+              onClick={() => setView("activity")}
+            >
+              <Clock3 size={16} />
+              <span>{t("nav.activity")}</span>
+              {activeCount > 0 && <i className="live-dot" />}
+            </button>
+          </nav>
+
+          <div className="nav-label group-label">
+            <span>{t("nav.groups")}</span>
+            <button
+              type="button"
+              className="tiny"
+              aria-label={t("nav.addMachine")}
+              onClick={() =>
+                setEditor({ ...newMachine(), group: t("app.defaultGroup") })
+              }
+            >
+              <Plus size={14} />
             </button>
           </div>
-        </header>
 
-        <div className="page">
-          {!native && (
-            <div className="preview-banner">
-              浏览器预览模式 · 连接与凭据功能需在桌面应用中使用
+          <div className="group-list">
+            {groups.map((g) => (
+              <button
+                type="button"
+                key={g}
+                className={`nav-item ${group === g && view === "machines" ? "selected" : ""}`}
+                onClick={() => {
+                  setGroup(g);
+                  setView("machines");
+                }}
+              >
+                <Folder size={15} />
+                <span className="nav-text">{g}</span>
+                <span className="group-count">
+                  {config.machines.filter((m) => m.group === g).length}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="sidebar-bottom">
+            <button
+              type="button"
+              className="nav-item"
+              title={t("nav.switchLangTitle")}
+              onClick={toggleQuickLang}
+            >
+              <Languages size={16} />
+              <span>{lang === "zh" ? "English" : "简体中文"}</span>
+            </button>
+            <button
+              type="button"
+              className="nav-item"
+              onClick={() => setSettings(true)}
+            >
+              <Settings2 size={16} />
+              <span>{t("nav.settings")}</span>
+            </button>
+            <button
+              type="button"
+              className="nav-item"
+              onClick={() => setHelp(true)}
+            >
+              <CircleHelp size={16} />
+              <span>{t("nav.help")}</span>
+            </button>
+          </div>
+        </aside>
+
+        <main>
+          <header className="topbar">
+            <div className="breadcrumb">
+              <span>{t("app.name")}</span>
+              <ChevronRight size={13} />
+              <strong>
+                {view === "activity"
+                  ? t("nav.activity")
+                  : view === "host"
+                    ? t("nav.host")
+                    : group || t("nav.allMachines")}
+              </strong>
             </div>
-          )}
+            <div className="topbar-right">
+              {activeCount > 0 && (
+                <span className="status-pill active">
+                  <span className="dot" />
+                  {t("topbar.activeCount", { count: activeCount })}
+                </span>
+              )}
+              <button
+                type="button"
+                className={`status-pill ${config.settings.viewerPath ? "ready" : "warn"}`}
+                onClick={() => setSettings(true)}
+                title={
+                  config.settings.viewerPath || t("topbar.viewerMissingTitle")
+                }
+              >
+                <span className="dot" />
+                {config.settings.viewerPath
+                  ? t("topbar.viewerReady")
+                  : t("topbar.viewerMissing")}
+              </button>
+            </div>
+          </header>
 
-          <section className="page-title">
-            <h1>
-              {view === "activity"
-                ? "连接记录"
-                : view === "host"
-                  ? "本机被控"
-                  : group || "全部机器"}
-              <span className="title-dot">.</span>
-            </h1>
-            {view === "machines" && (
-              <div className="page-title-actions">
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={openPasteImport}
-                >
-                  <ClipboardPaste size={15} />
-                  粘贴导入
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() =>
-                    setEditor({ ...newMachine(), group: group || "我的设备" })
-                  }
-                >
-                  <Plus size={16} />
-                  添加机器
-                </button>
-              </div>
+          <div className="page">
+            {!native && (
+              <div className="preview-banner">{t("app.previewBanner")}</div>
             )}
-          </section>
 
-          {view === "machines" ? (
-            <>
-              <div className="list-toolbar">
-                <div className="search">
-                  <Search size={15} />
-                  <input
-                    aria-label="搜索机器"
-                    placeholder="搜索名称、地址或备注…"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      className="tiny"
-                      aria-label="清除搜索"
-                      onClick={() => setQuery("")}
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
-                <div className="toolbar-actions">
+            <section className="page-title">
+              <h1>
+                {view === "activity"
+                  ? t("nav.activity")
+                  : view === "host"
+                    ? t("nav.host")
+                    : group || t("nav.allMachines")}
+                <span className="title-dot">.</span>
+              </h1>
+              {view === "machines" && (
+                <div className="page-title-actions">
                   <button
                     type="button"
-                    className="text-btn"
-                    onClick={importConfig}
+                    className="secondary"
+                    onClick={openPasteImport}
                   >
-                    <ArrowDownToLine size={14} />
-                    导入
+                    <ClipboardPaste size={15} />
+                    {t("machines.pasteImport")}
                   </button>
-                  <button
-                    type="button"
-                    className="text-btn"
-                    onClick={exportConfig}
-                  >
-                    <ArrowUpFromLine size={14} />
-                    导出
-                  </button>
-                  <span className="divider" />
-                  <span className="count-label">{filtered.length} 台</span>
-                </div>
-              </div>
-
-              {config.machines.length === 0 ? (
-                <div className="empty empty-hero">
-                  <Monitor size={32} />
-                  <h3>还没有远程机器</h3>
                   <button
                     type="button"
                     className="primary"
-                    onClick={() => setEditor(newMachine())}
+                    onClick={() =>
+                      setEditor({
+                        ...newMachine(),
+                        group: group || t("app.defaultGroup"),
+                      })
+                    }
                   >
                     <Plus size={16} />
-                    添加第一台机器
+                    {t("machines.add")}
                   </button>
                 </div>
-              ) : (
-                <>
-                  <section className="machine-grid">
-                    {filtered.map((m) => (
-                      <MachineCard
-                        key={m.id}
-                        machine={m}
-                        session={sessions[m.id]}
-                        menuOpen={menu === m.id}
-                        onToggleMenu={() =>
-                          setMenu(menu === m.id ? null : m.id)
-                        }
-                        onCloseMenu={() => setMenu(null)}
-                        onConnect={() => startConnection(m)}
-                        onDisconnect={() => disconnect(m.id)}
-                        onEdit={() => setEditor({ ...m })}
-                        onDuplicate={() =>
-                          setEditor({
-                            ...m,
-                            id: crypto.randomUUID(),
-                            name: `${m.name} 副本`,
-                          })
-                        }
-                        onViewLogs={() => setView("activity")}
-                        onDelete={() => setDeleteTarget(m)}
-                        onCopyHost={() => copyHost(m)}
-                        onInstallTool={(tool) => openRemoteInstall(m, tool)}
-                      />
-                    ))}
-                    {!query && (
+              )}
+            </section>
+
+            {view === "machines" ? (
+              <>
+                <div className="list-toolbar">
+                  <div className="search">
+                    <Search size={15} />
+                    <input
+                      aria-label={t("machines.searchAria")}
+                      placeholder={t("machines.searchPlaceholder")}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                    {query && (
                       <button
                         type="button"
-                        className="add-card"
-                        onClick={() =>
-                          setEditor({
-                            ...newMachine(),
-                            group: group || "我的设备",
-                          })
-                        }
+                        className="tiny"
+                        aria-label={t("machines.clearSearchAria")}
+                        onClick={() => setQuery("")}
                       >
-                        <span>
-                          <Plus size={20} />
-                        </span>
-                        <strong>添加机器</strong>
+                        <X size={13} />
                       </button>
                     )}
-                  </section>
+                  </div>
+                  <div className="toolbar-actions">
+                    <button
+                      type="button"
+                      className="text-btn"
+                      onClick={importConfig}
+                    >
+                      <ArrowDownToLine size={14} />
+                      {t("machines.import")}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-btn"
+                      onClick={exportConfig}
+                    >
+                      <ArrowUpFromLine size={14} />
+                      {t("machines.export")}
+                    </button>
+                    <span className="divider" />
+                    <span className="count-label">
+                      {t("machines.count", { count: filtered.length })}
+                    </span>
+                  </div>
+                </div>
 
-                  {query && !filtered.length && (
-                    <div className="empty">
-                      <Search size={26} />
-                      <h3>没有匹配的机器</h3>
-                    </div>
-                  )}
-                </>
-              )}
-            </>
-          ) : view === "host" ? (
-            <HostView
-              config={config}
-              status={hostStatus}
-              onConfig={setConfig}
-              onStatus={setHostStatus}
-              notify={notify}
-            />
-          ) : (
-            <ActivityView
-              logs={logs}
-              machines={config.machines}
-              onGoMachines={() => setView("machines")}
-            />
-          )}
-        </div>
-      </main>
+                {config.machines.length === 0 ? (
+                  <div className="empty empty-hero">
+                    <Monitor size={32} />
+                    <h3>{t("machines.emptyTitle")}</h3>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() =>
+                        setEditor({
+                          ...newMachine(),
+                          group: t("app.defaultGroup"),
+                        })
+                      }
+                    >
+                      <Plus size={16} />
+                      {t("machines.addFirst")}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <section className="machine-grid">
+                      {filtered.map((m) => (
+                        <MachineCard
+                          key={m.id}
+                          machine={m}
+                          session={sessions[m.id]}
+                          menuOpen={menu === m.id}
+                          onToggleMenu={() =>
+                            setMenu(menu === m.id ? null : m.id)
+                          }
+                          onCloseMenu={() => setMenu(null)}
+                          onConnect={() => startConnection(m)}
+                          onDisconnect={() => disconnect(m.id)}
+                          onEdit={() => setEditor({ ...m })}
+                          onDuplicate={() =>
+                            setEditor({
+                              ...m,
+                              id: crypto.randomUUID(),
+                              name: `${m.name}${t("app.copySuffix")}`,
+                            })
+                          }
+                          onViewLogs={() => setView("activity")}
+                          onDelete={() => setDeleteTarget(m)}
+                          onCopyHost={() => copyHost(m)}
+                          onInstallTool={(tool) => openRemoteInstall(m, tool)}
+                        />
+                      ))}
+                      {!query && (
+                        <button
+                          type="button"
+                          className="add-card"
+                          onClick={() =>
+                            setEditor({
+                              ...newMachine(),
+                              group: group || t("app.defaultGroup"),
+                            })
+                          }
+                        >
+                          <span>
+                            <Plus size={20} />
+                          </span>
+                          <strong>{t("machines.add")}</strong>
+                        </button>
+                      )}
+                    </section>
 
-      {editor && (
-        <EditorModal
-          machine={editor}
-          existing={config.machines.some((m) => m.id === editor.id)}
-          disabled={busy(sessions[editor.id])}
-          onClose={() => setEditor(null)}
-          onSave={(c) => {
-            const savedId = editor.id;
-            setConfig(c);
-            setSessions((prev) =>
-              prev[savedId]?.phase === "error"
-                ? {
-                    ...prev,
-                    [savedId]: {
-                      ...prev[savedId],
-                      phase: "idle",
-                      detail: "",
-                    },
-                  }
-                : prev,
-            );
-            setEditor(null);
-            notify("已保存");
-          }}
-          onConfig={setConfig}
-          notify={notify}
-        />
-      )}
-
-      {settings && (
-        <SettingsModal
-          config={config}
-          onClose={() => setSettings(false)}
-          onSave={(c) => {
-            setConfig(c);
-            setSettings(false);
-            notify("设置已保存");
-          }}
-        />
-      )}
-
-      {connect && (
-        <ConnectModal
-          machine={connect}
-          config={config}
-          onConfig={setConfig}
-          onClose={() => setConnect(null)}
-          onStart={() => {
-            setSessions((s) =>
-              busy(s[connect.id])
-                ? s
-                : {
-                    ...s,
-                    [connect.id]: {
-                      id: connect.id,
-                      phase: "connecting",
-                      detail: "正在连接…",
-                      startedAt: Date.now(),
-                    },
-                  },
-            );
-            setConnect(null);
-          }}
-        />
-      )}
-
-      {deleteTarget && (
-        <Modal
-          title={`删除 ${deleteTarget.name}？`}
-          sub="将移除本地配置和已保存的凭据。"
-          onClose={() => setDeleteTarget(null)}
-        >
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setDeleteTarget(null)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="danger"
-              onClick={async () => {
-                try {
-                  setConfig(
-                    await call("delete_machine", { id: deleteTarget.id }),
-                  );
-                  setDeleteTarget(null);
-                  notify("已删除");
-                } catch (e) {
-                  notify(errorMessage(e));
-                }
-              }}
-            >
-              删除
-            </button>
-          </div>
-        </Modal>
-      )}
-
-      {pasteOpen && (
-        <Modal
-          title="粘贴导入机器配置"
-          sub="支持从其他 DeskLink「本机被控」复制的配置片段、desklink:// 链接或 IP:端口。"
-          onClose={() => setPasteOpen(false)}
-          onSubmit={submitPasteImport}
-        >
-          <div className="modal-body">
-            <Field label="配置内容">
-              <textarea
-                autoFocus
-                className="paste-textarea"
-                rows={4}
-                value={pasteText}
-                onChange={(e) => {
-                  setPasteText(e.target.value);
-                  if (pasteError) setPasteError("");
-                }}
-                placeholder={'例如：{"desklink":1,"name":"办公室主机","os":"windows","mode":"direct","host":"192.168.1.10","vncPort":5900} 或 192.168.1.10:5900'}
-                spellCheck={false}
+                    {query && !filtered.length && (
+                      <div className="empty">
+                        <Search size={26} />
+                        <h3>{t("machines.noMatch")}</h3>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            ) : view === "host" ? (
+              <HostView
+                config={config}
+                status={hostStatus}
+                onConfig={setConfig}
+                onStatus={setHostStatus}
+                notify={notify}
               />
-            </Field>
-            {pasteError && (
-              <div className="error-box" role="alert">
-                <AlertCircle size={16} />
-                {pasteError}
-              </div>
+            ) : (
+              <ActivityView
+                logs={logs}
+                machines={config.machines}
+                onGoMachines={() => setView("machines")}
+              />
             )}
           </div>
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setPasteOpen(false)}
-            >
-              取消
-            </button>
-            <button type="submit" className="primary">
-              <Check size={15} />
-              解析并导入
-            </button>
-          </div>
-        </Modal>
-      )}
+        </main>
 
-      {remoteInstall && (
-        <Modal
-          title={`远端一键安装 ${remoteInstall.tool}`}
-          sub={`${remoteInstall.machine.name} (${remoteInstall.machine.username}@${remoteInstall.machine.host})`}
-          onClose={() => !remoteInstalling && setRemoteInstall(null)}
-          onSubmit={submitRemoteInstall}
-        >
-          <div className="modal-body">
-            <div className="info-box">
-              将通过 SSH 在远端主机执行包管理器安装（apt / dnf / pacman），安装完成后自动重试连接。
-            </div>
-            <Field
-              label="远端 SSH / sudo 密码"
-              hint={
-                remoteInstall.sshSaved
-                  ? "已检测到已保存的 SSH 密码，留空将直接使用。"
-                  : "仅用于本次安装，不会被额外记录。"
-              }
-            >
-              <input
-                autoFocus
-                type="password"
-                value={remoteInstallPw}
-                onChange={(e) => setRemoteInstallPw(e.target.value)}
-                autoComplete="off"
-                placeholder={
-                  remoteInstall.sshSaved
-                    ? "留空使用已保存的 SSH 密码"
-                    : "输入远端登录密码"
-                }
-              />
-            </Field>
-            {remoteInstallError && (
-              <div className="error-box" role="alert">
-                <AlertCircle size={16} />
-                {remoteInstallError}
-              </div>
-            )}
-          </div>
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="secondary"
-              disabled={remoteInstalling}
-              onClick={() => setRemoteInstall(null)}
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={remoteInstalling}
-            >
-              {remoteInstalling ? (
-                <LoaderCircle className="spin" size={14} />
-              ) : (
-                <Download size={14} />
-              )}
-              {remoteInstalling ? "正在安装…" : "安装并重试"}
-            </button>
-          </div>
-        </Modal>
-      )}
+        {editor && (
+          <EditorModal
+            machine={editor}
+            existing={config.machines.some((m) => m.id === editor.id)}
+            disabled={busy(sessions[editor.id])}
+            onClose={() => setEditor(null)}
+            onSave={(c) => {
+              const savedId = editor.id;
+              setConfig(c);
+              setSessions((prev) =>
+                prev[savedId]?.phase === "error"
+                  ? {
+                      ...prev,
+                      [savedId]: {
+                        ...prev[savedId],
+                        phase: "idle",
+                        detail: "",
+                      },
+                    }
+                  : prev,
+              );
+              setEditor(null);
+              notify(t("app.saved"));
+            }}
+            onConfig={setConfig}
+            notify={notify}
+          />
+        )}
 
-      {help && (
-        <Modal title="使用说明" onClose={() => setHelp(false)}>
-          <div className="help-steps">
-            {[
-              [
-                "01",
-                "本机被控与远端准备",
-                "可在「本机被控」一键开启本机 VNC 被控（默认每次生成 8 位随机密码）；远端 Linux 支持自动识别 X11 / Wayland 并一键安装缺失工具。",
-              ],
-              [
-                "02",
-                "选择模式",
-                "SSH + VNC 会自动建立加密隧道；VNC 直连适用于可信内网或 VPN。",
-              ],
-              [
-                "03",
-                "首次连接",
-                "SSH 模式首次需核对主机指纹，勾选记住密码后下次可一键直连。",
-              ],
-              [
-                "04",
-                "断开释放",
-                "关闭 Viewer 会自动释放本地隧道，远端桌面会话保持运行。",
-              ],
-            ].map(([n, t, d]) => (
-              <div key={n}>
-                <span>{n}</span>
-                <section>
-                  <h4>{t}</h4>
-                  <p>{d}</p>
-                </section>
-              </div>
-            ))}
-          </div>
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="primary"
-              onClick={() => setHelp(false)}
-            >
-              关闭
-              <Check size={15} />
-            </button>
-          </div>
-        </Modal>
-      )}
+        {settings && (
+          <SettingsModal
+            config={config}
+            onClose={() => setSettings(false)}
+            onSave={(c) => {
+              setConfig(c);
+              setSettings(false);
+              notify(t("app.settingsSaved"));
+            }}
+          />
+        )}
 
-      {quit && (
-        <Modal
-          title="退出 DeskLink？"
-          sub={`仍有 ${activeCount} 个活动连接，退出将关闭对应的 Viewer 与隧道。`}
-          onClose={() => !quitting && setQuit(false)}
-        >
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="secondary"
-              disabled={quitting}
-              onClick={() => setQuit(false)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="danger"
-              disabled={quitting}
-              onClick={confirmQuit}
-            >
-              {quitting ? <LoaderCircle className="spin" size={14} /> : null}
-              断开并退出
-            </button>
-          </div>
-        </Modal>
-      )}
+        {connect && (
+          <ConnectModal
+            machine={connect}
+            config={config}
+            onConfig={setConfig}
+            onClose={() => setConnect(null)}
+            onStart={() => {
+              setSessions((s) =>
+                busy(s[connect.id])
+                  ? s
+                  : {
+                      ...s,
+                      [connect.id]: {
+                        id: connect.id,
+                        phase: "connecting",
+                        detail: t("app.connectingDetail"),
+                        startedAt: Date.now(),
+                      },
+                    },
+              );
+              setConnect(null);
+            }}
+          />
+        )}
 
-      {toast && (
-        <div className="toast" role="status">
-          <CheckCircle2 size={16} />
-          <span>{toast}</span>
-          <button
-            type="button"
-            className="tiny"
-            aria-label="关闭提示"
-            onClick={() => setToast("")}
+        {deleteTarget && (
+          <Modal
+            title={t("delete.title", { name: deleteTarget.name })}
+            sub={t("delete.sub")}
+            onClose={() => setDeleteTarget(null)}
           >
-            <X size={14} />
-          </button>
-        </div>
-      )}
-    </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setDeleteTarget(null)}
+              >
+                {t("app.cancel")}
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={async () => {
+                  try {
+                    setConfig(
+                      await call("delete_machine", { id: deleteTarget.id }),
+                    );
+                    setDeleteTarget(null);
+                    notify(t("app.deleted"));
+                  } catch (e) {
+                    notify(errorMessage(e));
+                  }
+                }}
+              >
+                {t("app.delete")}
+              </button>
+            </div>
+          </Modal>
+        )}
+
+        {pasteOpen && (
+          <Modal
+            title={t("paste.title")}
+            sub={t("paste.sub")}
+            onClose={() => setPasteOpen(false)}
+            onSubmit={submitPasteImport}
+          >
+            <div className="modal-body">
+              <Field label={t("paste.fieldLabel")}>
+                <textarea
+                  autoFocus
+                  className="paste-textarea"
+                  rows={4}
+                  value={pasteText}
+                  onChange={(e) => {
+                    setPasteText(e.target.value);
+                    if (pasteError) setPasteError("");
+                  }}
+                  placeholder={t("paste.placeholder")}
+                  spellCheck={false}
+                />
+              </Field>
+              {pasteError && (
+                <div className="error-box" role="alert">
+                  <AlertCircle size={16} />
+                  {pasteError}
+                </div>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setPasteOpen(false)}
+              >
+                {t("app.cancel")}
+              </button>
+              <button type="submit" className="primary">
+                <Check size={15} />
+                {t("paste.submit")}
+              </button>
+            </div>
+          </Modal>
+        )}
+
+        {remoteInstall && (
+          <Modal
+            title={t("remoteInstall.title", { tool: remoteInstall.tool })}
+            sub={`${remoteInstall.machine.name} (${remoteInstall.machine.username}@${remoteInstall.machine.host})`}
+            onClose={() => !remoteInstalling && setRemoteInstall(null)}
+            onSubmit={submitRemoteInstall}
+          >
+            <div className="modal-body">
+              <div className="info-box">{t("remoteInstall.info")}</div>
+              <Field
+                label={t("remoteInstall.pwLabel")}
+                hint={
+                  remoteInstall.sshSaved
+                    ? t("remoteInstall.pwHintSaved")
+                    : t("remoteInstall.pwHintEmpty")
+                }
+              >
+                <input
+                  autoFocus
+                  type="password"
+                  value={remoteInstallPw}
+                  onChange={(e) => setRemoteInstallPw(e.target.value)}
+                  autoComplete="off"
+                  placeholder={
+                    remoteInstall.sshSaved
+                      ? t("remoteInstall.pwPlaceholderSaved")
+                      : t("remoteInstall.pwPlaceholderEmpty")
+                  }
+                />
+              </Field>
+              {remoteInstallError && (
+                <div className="error-box" role="alert">
+                  <AlertCircle size={16} />
+                  {remoteInstallError}
+                </div>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={remoteInstalling}
+                onClick={() => setRemoteInstall(null)}
+              >
+                {t("app.cancel")}
+              </button>
+              <button
+                type="submit"
+                className="primary"
+                disabled={remoteInstalling}
+              >
+                {remoteInstalling ? (
+                  <LoaderCircle className="spin" size={14} />
+                ) : (
+                  <Download size={14} />
+                )}
+                {remoteInstalling
+                  ? t("remoteInstall.installing")
+                  : t("remoteInstall.submit")}
+              </button>
+            </div>
+          </Modal>
+        )}
+
+        {help && (
+          <Modal title={t("help.title")} onClose={() => setHelp(false)}>
+            <div className="help-steps">
+              {[
+                ["01", t("help.s1Title"), t("help.s1Desc")],
+                ["02", t("help.s2Title"), t("help.s2Desc")],
+                ["03", t("help.s3Title"), t("help.s3Desc")],
+                ["04", t("help.s4Title"), t("help.s4Desc")],
+              ].map(([n, title, desc]) => (
+                <div key={n}>
+                  <span>{n}</span>
+                  <section>
+                    <h4>{title}</h4>
+                    <p>{desc}</p>
+                  </section>
+                </div>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setHelp(false)}
+              >
+                {t("app.close")}
+                <Check size={15} />
+              </button>
+            </div>
+          </Modal>
+        )}
+
+        {quit && (
+          <Modal
+            title={t("quit.title")}
+            sub={t("quit.sub", { count: activeCount })}
+            onClose={() => !quitting && setQuit(false)}
+          >
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={quitting}
+                onClick={() => setQuit(false)}
+              >
+                {t("app.cancel")}
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={quitting}
+                onClick={confirmQuit}
+              >
+                {quitting ? <LoaderCircle className="spin" size={14} /> : null}
+                {t("quit.confirm")}
+              </button>
+            </div>
+          </Modal>
+        )}
+
+        {toast && (
+          <div className="toast" role="status">
+            <CheckCircle2 size={16} />
+            <span>{toast}</span>
+            <button
+              type="button"
+              className="tiny"
+              aria-label={t("app.closeToast")}
+              onClick={() => setToast("")}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+      </div>
+    </I18nContext.Provider>
   );
 }

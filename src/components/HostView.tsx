@@ -15,6 +15,7 @@ import {
   Shield,
 } from "lucide-react";
 import { call, native } from "../api";
+import { useI18n } from "../i18n";
 import {
   Config,
   HostConfig,
@@ -27,12 +28,12 @@ import { errorMessage } from "./shared";
 
 const INSTALLABLE_LINUX_TOOLS = new Set(["x11vnc", "wayvnc", "krfb"]);
 
-function platformLabel(platform: string): string {
+function platformLabel(platform: string, fallback: string): string {
   const lower = platform.toLowerCase();
   if (lower.includes("win")) return "Windows";
   if (lower.includes("mac") || lower.includes("darwin")) return "macOS";
   if (lower.includes("linux")) return "Linux";
-  return platform || "未知系统";
+  return platform || fallback;
 }
 
 export function HostView({
@@ -48,6 +49,7 @@ export function HostView({
   onStatus: (s: HostStatus) => void;
   notify: (s: string) => void;
 }) {
+  const { t } = useI18n();
   const initialHost = config.host ?? defaultHostConfig();
   const [portText, setPortText] = useState(String(initialHost.port || 5900));
   const [useFixedPassword, setUseFixedPassword] = useState(
@@ -95,7 +97,7 @@ export function HostView({
 
   async function saveConfig(): Promise<boolean> {
     if (!portValid) {
-      setError("端口必须为 1–65535 的整数");
+      setError(t("host.portInvalid"));
       return false;
     }
     if (
@@ -103,7 +105,7 @@ export function HostView({
       !fixedPassword &&
       !status?.fixedPasswordSaved
     ) {
-      setError("启用固定密码时请先输入 1–8 位 VNC 密码");
+      setError(t("host.fixedPwRequired"));
       return false;
     }
     setSaving(true);
@@ -134,7 +136,7 @@ export function HostView({
 
   async function handleSaveClick() {
     if (await saveConfig()) {
-      notify("被控配置已保存");
+      notify(t("host.configSaved"));
     }
   }
 
@@ -146,7 +148,7 @@ export function HostView({
       try {
         const next = await call<HostStatus>("stop_host");
         onStatus(next);
-        notify("已停止本机被控");
+        notify(t("host.stopped"));
       } catch (e) {
         setError(errorMessage(e));
       } finally {
@@ -164,7 +166,7 @@ export function HostView({
       !fixedPassword &&
       !status?.fixedPasswordSaved
     ) {
-      setError("启用固定密码时请先输入 1–8 位 VNC 密码");
+      setError(t("host.fixedPwRequired"));
       return;
     }
 
@@ -172,7 +174,7 @@ export function HostView({
     try {
       const next = await call<HostStatus>("start_host");
       onStatus(next);
-      notify("本机被控已开启");
+      notify(t("host.started"));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -186,7 +188,7 @@ export function HostView({
     try {
       const next = await call<HostStatus>("get_host_status");
       onStatus(next);
-      notify(next.running ? "屏幕共享运行中" : "未检测到屏幕共享服务");
+      notify(next.running ? t("host.macRunning") : t("host.macStopped"));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -201,7 +203,7 @@ export function HostView({
     try {
       const next = await call<HostStatus>("refresh_host_password");
       onStatus(next);
-      notify("已刷新随机密码");
+      notify(t("host.pwRefreshed"));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -223,9 +225,9 @@ export function HostView({
       host: shareHost,
       port: portValid ? parsedPort : status?.port || 5900,
       os: status?.platform || "linux",
-      name: shareName,
+      name: shareName || t("host.defaultShareName"),
     });
-    await copyText(snippet, "已复制连接配置，可在其他 DeskLink 粘贴导入");
+    await copyText(snippet, t("host.shareCopied"));
   }
 
   async function pickServerBinary() {
@@ -237,7 +239,7 @@ export function HostView({
   async function submitLocalInstall() {
     if (!installTool || installing) return;
     if (!sudoPassword) {
-      setInstallError("请输入当前用户的系统登录密码（sudo）");
+      setInstallError(t("host.sudoRequired"));
       return;
     }
     setInstalling(true);
@@ -250,7 +252,7 @@ export function HostView({
       onStatus(next);
       setInstallTool(null);
       setSudoPassword("");
-      notify(`已安装 ${installTool}`);
+      notify(t("host.installedTool", { tool: installTool }));
     } catch (e) {
       setInstallError(errorMessage(e));
     } finally {
@@ -269,16 +271,24 @@ export function HostView({
             </span>
             <div>
               <div className="host-status-heading">
-                <h2>{running ? "本机被控运行中" : "本机被控未开启"}</h2>
+                <h2>
+                  {running ? t("host.runningTitle") : t("host.stoppedTitle")}
+                </h2>
                 <span className={`status ${running ? "green" : ""}`}>
                   <span />
-                  {running ? `监听 :${status?.port ?? parsedPort}` : "已停止"}
+                  {running
+                    ? t("host.listeningPort", {
+                        port: status?.port ?? parsedPort,
+                      })
+                    : t("host.stoppedBadge")}
                 </span>
               </div>
               <p className="host-status-sub">
                 {status ? (
                   <>
-                    <span>{platformLabel(status.platform)}</span>
+                    <span>
+                      {platformLabel(status.platform, t("host.unknownOs"))}
+                    </span>
                     {status.desktopEnv && (
                       <>
                         <span className="sep">·</span>
@@ -293,7 +303,7 @@ export function HostView({
                     )}
                   </>
                 ) : (
-                  "正在检测本机环境…"
+                  t("host.detecting")
                 )}
               </p>
             </div>
@@ -312,7 +322,7 @@ export function HostView({
                 ) : (
                   <RefreshCw size={15} />
                 )}
-                检测状态
+                {t("host.checkStatus")}
               </button>
             ) : (
               <button
@@ -326,7 +336,7 @@ export function HostView({
                 ) : (
                   <Power size={15} />
                 )}
-                {running ? "停止被控" : "开启被控"}
+                {running ? t("host.stopBtn") : t("host.startBtn")}
               </button>
             )}
           </div>
@@ -341,7 +351,7 @@ export function HostView({
           <div className="host-password-box">
             <div className="host-password-meta">
               <KeyRound size={15} />
-              <span>本次随机访问密码</span>
+              <span>{t("host.randomPwLabel")}</span>
             </div>
             <code className="host-password-code">{status.currentPassword}</code>
             <div className="host-password-actions">
@@ -349,11 +359,11 @@ export function HostView({
                 type="button"
                 className="secondary small"
                 onClick={() =>
-                  copyText(status.currentPassword!, "已复制本次随机密码")
+                  copyText(status.currentPassword!, t("host.pwCopied"))
                 }
               >
                 <Copy size={13} />
-                复制
+                {t("host.copy")}
               </button>
               <button
                 type="button"
@@ -366,7 +376,7 @@ export function HostView({
                 ) : (
                   <RefreshCw size={13} />
                 )}
-                刷新
+                {t("host.refresh")}
               </button>
             </div>
           </div>
@@ -378,11 +388,13 @@ export function HostView({
             <div className="host-install-info">
               <AlertCircle size={16} />
               <div>
-                <strong>未检测到 {status.missingTool}</strong>
+                <strong>
+                  {t("host.missingTitle", { tool: status.missingTool })}
+                </strong>
                 <p>
                   {canInstallMissing
-                    ? `当前 Linux 桌面环境需要 ${status.missingTool} 才能提供被控服务。`
-                    : "请安装 TigerVNC / TightVNC Server，或在下方手动指定服务端路径。"}
+                    ? t("host.missingLinuxDesc", { tool: status.missingTool })
+                    : t("host.missingWinDesc")}
                 </p>
               </div>
             </div>
@@ -397,7 +409,7 @@ export function HostView({
                 }}
               >
                 <Download size={14} />
-                一键安装 {status.missingTool}
+                {t("host.installBtn", { tool: status.missingTool })}
               </button>
             )}
           </div>
@@ -408,17 +420,13 @@ export function HostView({
           <div className="host-macos-guide">
             <div className="host-macos-title">
               <Shield size={15} />
-              <strong>macOS 原生屏幕共享开启步骤</strong>
+              <strong>{t("host.macGuideTitle")}</strong>
             </div>
             <ol>
+              <li>{t("host.macStep1")}</li>
+              <li>{t("host.macStep2")}</li>
               <li>
-                打开「系统设置」→「通用」→「共享」，开启「屏幕共享」。
-              </li>
-              <li>
-                点击右侧信息图标，进入「电脑设置」，勾选「VNC 观察者可以使用密码控制屏幕」并设置密码。
-              </li>
-              <li>
-                完成后点击上方「检测状态」确认端口 <code>{status?.port ?? 5900}</code> 已就绪。
+                {t("host.macStep3", { port: status?.port ?? 5900 })}
               </li>
             </ol>
           </div>
@@ -436,15 +444,15 @@ export function HostView({
         {/* Host Configuration Card */}
         <section className="host-card">
           <div className="host-card-header">
-            <h3>服务配置</h3>
+            <h3>{t("host.serviceConfigTitle")}</h3>
             <span className="muted small-text">
-              默认每次启动生成 8 位随机密码
+              {t("host.serviceConfigSub")}
             </span>
           </div>
 
           <fieldset disabled={running || saving || working}>
             <div className="form-grid">
-              <Field label="监听端口" hint="默认 5900，修改后需重新开启生效。">
+              <Field label={t("host.portLabel")} hint={t("host.portHint")}>
                 <input
                   inputMode="numeric"
                   value={portText}
@@ -456,14 +464,14 @@ export function HostView({
               </Field>
               {!isMac && (
                 <Field
-                  label="VNC Server 路径（可选）"
-                  hint="留空自动检测内置或系统已安装的服务端。"
+                  label={t("host.serverPathLabel")}
+                  hint={t("host.serverPathHint")}
                 >
                   <div className="input-action">
                     <input
                       value={serverPath}
                       onChange={(e) => setServerPath(e.target.value)}
-                      placeholder="自动检测"
+                      placeholder={t("host.serverPathPlaceholder")}
                     />
                     <button
                       type="button"
@@ -471,7 +479,7 @@ export function HostView({
                       onClick={pickServerBinary}
                     >
                       <FolderOpen size={13} />
-                      浏览
+                      {t("app.browse")}
                     </button>
                   </div>
                 </Field>
@@ -487,20 +495,18 @@ export function HostView({
                     onChange={(e) => setUseFixedPassword(e.target.checked)}
                   />
                   <div>
-                    <strong>使用固定密码</strong>
-                    <small>
-                      关闭时每次启动自动生成随机 8 位密码；开启后将使用存入系统凭据库的固定密码。
-                    </small>
+                    <strong>{t("host.useFixedPwTitle")}</strong>
+                    <small>{t("host.useFixedPwDesc")}</small>
                   </div>
                 </label>
 
                 {useFixedPassword && (
                   <Field
-                    label="固定 VNC 密码"
+                    label={t("host.fixedPwLabel")}
                     hint={
                       pwTruncatedWarn
-                        ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取。"
-                        : "1–8 位 ASCII 字符，安全存储于系统凭据库。"
+                        ? t("editor.vncTruncatedHint")
+                        : t("host.fixedPwHint")
                     }
                   >
                     <input
@@ -519,8 +525,8 @@ export function HostView({
                       autoComplete="new-password"
                       placeholder={
                         status?.fixedPasswordSaved
-                          ? "已保存（留空保持不变）"
-                          : "输入 1–8 位 ASCII 密码"
+                          ? t("editor.savedPlaceholder")
+                          : t("host.fixedPwPlaceholder")
                       }
                     />
                   </Field>
@@ -531,7 +537,7 @@ export function HostView({
 
           <div className="host-card-footer">
             <span className="muted small-text">
-              {running ? "停止被控后可修改端口与密码模式" : ""}
+              {running ? t("host.stopToEdit") : ""}
             </span>
             <button
               type="button"
@@ -544,7 +550,7 @@ export function HostView({
               ) : (
                 <Check size={14} />
               )}
-              保存配置
+              {t("host.saveConfigBtn")}
             </button>
           </div>
         </section>
@@ -552,29 +558,30 @@ export function HostView({
         {/* Share Connection Snippet Card */}
         <section className="host-card">
           <div className="host-card-header">
-            <h3>快速分享连接配置</h3>
-            <span className="muted small-text">
-              复制配置片段，在另一台设备的 DeskLink 中「粘贴导入」
-            </span>
+            <h3>{t("host.shareTitle")}</h3>
+            <span className="muted small-text">{t("host.shareSub")}</span>
           </div>
 
           <div className="form-grid">
             <Field
-              label="本机地址（可选）"
-              hint="填写局域网 IP 或虚拟组网 IP，留空则复制模板。"
+              label={t("host.shareHostLabel")}
+              hint={t("host.shareHostHint")}
             >
               <input
                 value={shareHost}
                 onChange={(e) => setShareHost(e.target.value)}
-                placeholder="例如 192.168.1.10 或 100.x.y.z"
+                placeholder={t("host.shareHostPlaceholder")}
                 spellCheck={false}
               />
             </Field>
-            <Field label="显示名称（可选）" hint="导入后作为机器名称。">
+            <Field
+              label={t("host.shareNameLabel")}
+              hint={t("host.shareNameHint")}
+            >
               <input
                 value={shareName}
                 onChange={(e) => setShareName(e.target.value)}
-                placeholder="例如：办公室台式机"
+                placeholder={t("host.shareNamePlaceholder")}
               />
             </Field>
           </div>
@@ -583,7 +590,9 @@ export function HostView({
             <code className="host-share-preview">
               {shareHost.trim()
                 ? `${shareHost.trim()}:${portValid ? parsedPort : status?.port ?? 5900}`
-                : `端口 :${portValid ? parsedPort : status?.port ?? 5900}`}
+                : t("host.sharePortPreview", {
+                    port: portValid ? parsedPort : status?.port ?? 5900,
+                  })}
             </code>
             <button
               type="button"
@@ -591,7 +600,7 @@ export function HostView({
               onClick={copyShareConfig}
             >
               <Share2 size={14} />
-              复制连接配置
+              {t("host.copyShareBtn")}
             </button>
           </div>
         </section>
@@ -600,23 +609,20 @@ export function HostView({
       {/* Local sudo install modal */}
       {installTool && (
         <Modal
-          title={`一键安装 ${installTool}`}
-          sub="将通过本机包管理器（apt / dnf / pacman）自动安装。"
+          title={t("host.installModalTitle", { tool: installTool })}
+          sub={t("host.installModalSub")}
           onClose={() => !installing && setInstallTool(null)}
           onSubmit={submitLocalInstall}
         >
           <div className="modal-body">
-            <Field
-              label="本机登录密码（sudo）"
-              hint="仅用于本次执行安装命令，不会被保存。"
-            >
+            <Field label={t("host.sudoLabel")} hint={t("host.sudoHint")}>
               <input
                 autoFocus
                 type="password"
                 value={sudoPassword}
                 onChange={(e) => setSudoPassword(e.target.value)}
                 autoComplete="off"
-                placeholder="输入当前用户密码"
+                placeholder={t("host.sudoPlaceholder")}
               />
             </Field>
             {installError && (
@@ -633,7 +639,7 @@ export function HostView({
               disabled={installing}
               onClick={() => setInstallTool(null)}
             >
-              取消
+              {t("app.cancel")}
             </button>
             <button type="submit" className="primary" disabled={installing}>
               {installing ? (
@@ -641,7 +647,7 @@ export function HostView({
               ) : (
                 <Download size={14} />
               )}
-              {installing ? "安装中…" : "开始安装"}
+              {installing ? t("host.installingBtn") : t("host.startInstallBtn")}
             </button>
           </div>
         </Modal>

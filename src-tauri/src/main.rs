@@ -164,6 +164,9 @@ fn save_settings(
     if !settings.viewer_path.is_empty() {
         store::validate_viewer(&settings.viewer_path)?
     }
+    if !matches!(settings.language.as_str(), "" | "zh" | "en") {
+        return Err("不支持的语言设置".into());
+    }
     let _g = state.config_lock.lock().unwrap();
     let mut c = store::read(&app)?;
     c.settings = settings;
@@ -596,5 +599,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("无法启动 DeskLink");
+        .expect("无法启动 VncDock");
 }

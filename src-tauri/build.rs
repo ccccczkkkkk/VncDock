@@ -1,6 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=VNCDOCK_EMBED_VIEWER");
     println!("cargo:rerun-if-env-changed=DESKLINK_EMBED_VIEWER");
     println!("cargo:rerun-if-changed=vendor/tigervnc/vncviewer.exe");
     println!("cargo:rerun-if-changed=vendor/tigervnc/vncviewer");
@@ -13,8 +14,9 @@ fn main() {
     };
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let candidate = env::var_os("DESKLINK_EMBED_VIEWER")
+    let candidate = env::var_os("VNCDOCK_EMBED_VIEWER")
         .filter(|v| !v.is_empty())
+        .or_else(|| env::var_os("DESKLINK_EMBED_VIEWER").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .or_else(|| {

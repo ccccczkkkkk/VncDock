@@ -14,7 +14,7 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: $0 [--dev]"
       echo "  --dev    Run Tauri in development mode (npm run tauri dev)"
-      echo "  (default) Build release artifacts and archive to outputs/v<version>/"
+      echo "  (default) Build VncDock release artifacts and archive to outputs/v<version>/"
       exit 0
       ;;
     *)
@@ -29,6 +29,12 @@ if [ "$DEV_MODE" -eq 1 ]; then
   exit 0
 fi
 
+# Optionally embed standalone TigerVNC viewer into VncDock via build.rs
+if [ -z "${VNCDOCK_EMBED_VIEWER:-}" ] && [ -f "$PROJECT_ROOT/src-tauri/vendor/tigervnc/vncviewer" ]; then
+  export VNCDOCK_EMBED_VIEWER="$PROJECT_ROOT/src-tauri/vendor/tigervnc/vncviewer"
+  echo "Embedding TigerVNC Viewer into VncDock: $VNCDOCK_EMBED_VIEWER"
+fi
+
 npm run tauri build
 
 VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
@@ -41,10 +47,10 @@ OUT_DIR="$PROJECT_ROOT/outputs/v$VERSION"
 mkdir -p "$OUT_DIR"
 
 # Archive raw release binary if produced (e.g. when bundle.active is false)
-BUILT_BIN="$PROJECT_ROOT/src-tauri/target/release/desklink"
+BUILT_BIN="$PROJECT_ROOT/src-tauri/target/release/vncdock"
 if [ -f "$BUILT_BIN" ]; then
-  cp -f "$BUILT_BIN" "$OUT_DIR/desklink"
-  chmod +x "$OUT_DIR/desklink"
+  cp -f "$BUILT_BIN" "$OUT_DIR/vncdock"
+  chmod +x "$OUT_DIR/vncdock"
 fi
 
 # Archive platform bundle artifacts if produced
@@ -116,7 +122,7 @@ if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; th
   )
 fi
 
-echo "Release artifacts archived to: $OUT_DIR"
+echo "VncDock release artifacts archived to: $OUT_DIR"
 if [ "$BUNDLED_COUNT" -gt 0 ]; then
   echo "Bundled $BUNDLED_COUNT portable TigerVNC item(s) into $VENDOR_DEST"
 else

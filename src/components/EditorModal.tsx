@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { call, native } from "../api";
+import { useI18n } from "../i18n";
 import {
   Config,
   Machine,
@@ -37,6 +38,7 @@ export function EditorModal({
   onConfig: (c: Config) => void;
   notify: (s: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const [m, setM] = useState<Machine>({
     ...machine,
     vncAuth: machine.vncAuth ?? "auto",
@@ -88,7 +90,7 @@ export function EditorModal({
       }));
       if (kind === "ssh") setSshPassword("");
       else setVncPassword("");
-      notify(kind === "ssh" ? "已清除 SSH 密码" : "已清除 VNC 密码");
+      notify(kind === "ssh" ? t("editor.clearedSsh") : t("editor.clearedVnc"));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -96,7 +98,7 @@ export function EditorModal({
 
   async function submit() {
     if (disabled || saving) return;
-    const issue = validateMachine(m);
+    const issue = validateMachine(m, lang);
     if (issue) {
       if (isAdvancedValidationIssue(m)) setAdvanced(true);
       setError(issue);
@@ -133,7 +135,7 @@ export function EditorModal({
 
   return (
     <Modal
-      title={existing ? "编辑机器" : "添加机器"}
+      title={existing ? t("editor.titleEdit") : t("editor.titleAdd")}
       onClose={onClose}
       onSubmit={submit}
       wide
@@ -141,25 +143,25 @@ export function EditorModal({
       <div className="modal-body">
         <fieldset disabled={disabled || saving}>
           {disabled && (
-            <div className="info-box">连接进行中，请先断开后再修改配置。</div>
+            <div className="info-box">{t("editor.busyNotice")}</div>
           )}
           <div className="form-grid">
-            <Field label="名称">
+            <Field label={t("editor.name")}>
               <input
                 autoFocus
                 value={m.name}
                 onChange={(e) => update("name", e.target.value)}
-                placeholder="例如：实验室工作站"
+                placeholder={t("editor.namePlaceholder")}
               />
             </Field>
-            <Field label="分组">
+            <Field label={t("editor.group")}>
               <input
                 value={m.group}
                 onChange={(e) => update("group", e.target.value)}
-                placeholder="我的设备"
+                placeholder={t("app.defaultGroup")}
               />
             </Field>
-            <Field label="远端系统">
+            <Field label={t("editor.os")}>
               <select
                 value={m.os}
                 onChange={(e) => update("os", e.target.value)}
@@ -169,22 +171,24 @@ export function EditorModal({
                 <option value="macos">macOS</option>
               </select>
             </Field>
-            <Field label="连接方式">
+            <Field label={t("editor.mode")}>
               <select
                 value={m.mode}
                 onChange={(e) =>
                   update("mode", e.target.value as Machine["mode"])
                 }
               >
-                <option value="ssh">SSH 隧道 + VNC</option>
-                <option value="direct">VNC 直连</option>
+                <option value="ssh">{t("editor.modeSsh")}</option>
+                <option value="direct">{t("editor.modeDirect")}</option>
               </select>
             </Field>
           </div>
 
-          <div className="section-heading">网络地址</div>
+          <div className="section-heading">{t("editor.networkSection")}</div>
           <div className="form-grid">
-            <Field label={m.mode === "ssh" ? "SSH 主机" : "VNC 主机"}>
+            <Field
+              label={m.mode === "ssh" ? t("editor.sshHost") : t("editor.vncHost")}
+            >
               <input
                 value={m.host}
                 onChange={(e) => update("host", e.target.value)}
@@ -192,7 +196,9 @@ export function EditorModal({
                 spellCheck={false}
               />
             </Field>
-            <Field label={m.mode === "ssh" ? "SSH 端口" : "VNC 端口"}>
+            <Field
+              label={m.mode === "ssh" ? t("editor.sshPort") : t("editor.vncPort")}
+            >
               <input
                 inputMode="numeric"
                 value={m.mode === "ssh" ? sshPortText : vncPortText}
@@ -210,39 +216,39 @@ export function EditorModal({
           {m.mode === "ssh" && (
             <>
               <div className="form-grid">
-                <Field label="用户名">
+                <Field label={t("editor.username")}>
                   <input
                     value={m.username}
                     onChange={(e) => update("username", e.target.value)}
                     autoComplete="off"
                   />
                 </Field>
-                <Field label="认证方式">
+                <Field label={t("editor.auth")}>
                   <select
                     value={m.auth}
                     onChange={(e) =>
                       update("auth", e.target.value as Machine["auth"])
                     }
                   >
-                    <option value="password">密码</option>
-                    <option value="key">私钥</option>
+                    <option value="password">{t("editor.authPassword")}</option>
+                    <option value="key">{t("editor.authKey")}</option>
                   </select>
                 </Field>
               </div>
               {m.auth === "key" && (
-                <Field label="私钥文件">
+                <Field label={t("editor.keyPath")}>
                   <div className="input-action">
                     <input
                       value={m.keyPath}
                       onChange={(e) => update("keyPath", e.target.value)}
-                      placeholder="选择私钥路径"
+                      placeholder={t("editor.keyPathPlaceholder")}
                     />
                     <button
                       type="button"
                       className="secondary small"
                       onClick={() => pick("keyPath")}
                     >
-                      浏览
+                      {t("app.browse")}
                     </button>
                   </div>
                 </Field>
@@ -254,30 +260,30 @@ export function EditorModal({
                   onChange={(e) => update("autoStart", e.target.checked)}
                 />
                 <div>
-                  <strong>自动启动远端桌面服务</strong>
-                  <small>自动适配 Linux X11 (x11vnc) 与 Wayland (wayvnc / GNOME / KDE)</small>
+                  <strong>{t("editor.autoStartTitle")}</strong>
+                  <small>{t("editor.autoStartDesc")}</small>
                 </div>
               </label>
             </>
           )}
 
-          <div className="section-heading">登录凭据（存入系统凭据库）</div>
+          <div className="section-heading">{t("editor.credsSection")}</div>
           {m.mode === "ssh" && m.autoStart && (
-            <Field label="VNC 认证方式">
+            <Field label={t("editor.vncAuthLabel")}>
               <div className="segmented">
                 <button
                   type="button"
                   className={m.vncAuth === "auto" ? "active" : ""}
                   onClick={() => update("vncAuth", "auto")}
                 >
-                  自动临时密码
+                  {t("editor.vncAuthAuto")}
                 </button>
                 <button
                   type="button"
                   className={m.vncAuth === "password" ? "active" : ""}
                   onClick={() => update("vncAuth", "password")}
                 >
-                  固定 VNC 密码
+                  {t("editor.vncAuthFixed")}
                 </button>
               </div>
             </Field>
@@ -285,7 +291,11 @@ export function EditorModal({
           <div className="form-grid">
             {m.mode === "ssh" && (
               <Field
-                label={m.auth === "key" ? "私钥口令（可选）" : "SSH 密码"}
+                label={
+                  m.auth === "key"
+                    ? t("editor.keyPassphrase")
+                    : t("editor.sshPassword")
+                }
               >
                 <div className="input-action">
                   <input
@@ -295,10 +305,10 @@ export function EditorModal({
                     autoComplete="new-password"
                     placeholder={
                       savedCreds.sshSaved
-                        ? "已保存（留空保持不变）"
+                        ? t("editor.savedPlaceholder")
                         : m.auth === "key"
-                          ? "无口令可留空"
-                          : "保存后可一键直连"
+                          ? t("editor.keyPassphrasePlaceholder")
+                          : t("editor.sshPasswordPlaceholder")
                     }
                   />
                   {savedCreds.sshSaved && (
@@ -307,7 +317,7 @@ export function EditorModal({
                       className="secondary small"
                       onClick={() => clearOne("ssh")}
                     >
-                      清除
+                      {t("app.clear")}
                     </button>
                   )}
                 </div>
@@ -315,11 +325,11 @@ export function EditorModal({
             )}
             {!ephemeralVnc && (
               <Field
-                label="VNC 密码"
+                label={t("editor.vncPassword")}
                 hint={
                   vncTruncatedWarn
-                    ? "VNC 协议仅支持前 8 位 ASCII 字符，已自动截取。"
-                    : "留空时连接将在 Viewer 中输入"
+                    ? t("editor.vncTruncatedHint")
+                    : t("editor.vncEmptyHint")
                 }
               >
                 <div className="input-action">
@@ -339,8 +349,8 @@ export function EditorModal({
                     autoComplete="new-password"
                     placeholder={
                       savedCreds.vncSaved
-                        ? "已保存（留空保持不变）"
-                        : "1–8 位 ASCII"
+                        ? t("editor.savedPlaceholder")
+                        : t("editor.vncPasswordPlaceholder")
                     }
                   />
                   {savedCreds.vncSaved && (
@@ -349,7 +359,7 @@ export function EditorModal({
                       className="secondary small"
                       onClick={() => clearOne("vnc")}
                     >
-                      清除
+                      {t("app.clear")}
                     </button>
                   )}
                 </div>
@@ -357,11 +367,11 @@ export function EditorModal({
             )}
           </div>
 
-          <Field label="备注">
+          <Field label={t("editor.note")}>
             <input
               value={m.note}
               onChange={(e) => update("note", e.target.value)}
-              placeholder="可选"
+              placeholder={t("editor.optional")}
             />
           </Field>
 
@@ -371,20 +381,20 @@ export function EditorModal({
             type="button"
           >
             {advanced ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            高级选项
+            {t("editor.advanced")}
           </button>
 
           {advanced && (
             <div className="advanced-fields">
               {m.mode === "ssh" && (
                 <div className="form-grid">
-                  <Field label="远端 VNC 监听地址">
+                  <Field label={t("editor.remoteVncHost")}>
                     <input
                       value={m.vncHost}
                       onChange={(e) => update("vncHost", e.target.value)}
                     />
                   </Field>
-                  <Field label="远端 VNC 端口">
+                  <Field label={t("editor.remoteVncPort")}>
                     <input
                       inputMode="numeric"
                       value={vncPortText}
@@ -396,21 +406,21 @@ export function EditorModal({
               {m.mode === "ssh" && m.autoStart && (
                 <>
                   <div className="form-grid">
-                    <Field label="备用 DISPLAY">
+                    <Field label={t("editor.fallbackDisplay")}>
                       <input
                         value={m.display}
                         onChange={(e) => update("display", e.target.value)}
                       />
                     </Field>
-                    <Field label="备用 Xauthority">
+                    <Field label={t("editor.fallbackXauth")}>
                       <input
                         value={m.xauthority}
                         onChange={(e) => update("xauthority", e.target.value)}
-                        placeholder="留空则自动检测"
+                        placeholder={t("editor.autoDetectPlaceholder")}
                       />
                     </Field>
                   </div>
-                  <Field label="远端 VNC 密码文件">
+                  <Field label={t("editor.remotePasswordFile")}>
                     <input
                       value={m.remotePasswordFile}
                       onChange={(e) =>
@@ -420,7 +430,10 @@ export function EditorModal({
                   </Field>
                 </>
               )}
-              <Field label="专用 Viewer 路径" hint="留空则使用全局设置。">
+              <Field
+                label={t("editor.customViewer")}
+                hint={t("editor.customViewerHint")}
+              >
                 <div className="input-action">
                   <input
                     value={m.viewerPath}
@@ -431,7 +444,7 @@ export function EditorModal({
                     className="secondary small"
                     onClick={() => pick("viewerPath")}
                   >
-                    浏览
+                    {t("app.browse")}
                   </button>
                 </div>
               </Field>
@@ -443,14 +456,14 @@ export function EditorModal({
                     onClick={async () => {
                       try {
                         await call("forget_credentials", { id: m.id });
-                        notify("已清除保存的密码");
+                        notify(t("editor.clearAllCredsDone"));
                       } catch (e) {
                         setError(errorMessage(e));
                       }
                     }}
                   >
                     <KeyRound size={14} />
-                    清除已保存密码
+                    {t("editor.clearAllCreds")}
                   </button>
                   <button
                     type="button"
@@ -458,14 +471,14 @@ export function EditorModal({
                     onClick={async () => {
                       try {
                         onConfig(await call("forget_host", { id: m.id }));
-                        notify("已重置主机指纹信任");
+                        notify(t("editor.resetHostTrustDone"));
                       } catch (e) {
                         setError(errorMessage(e));
                       }
                     }}
                   >
                     <ShieldCheck size={14} />
-                    重置主机信任
+                    {t("editor.resetHostTrust")}
                   </button>
                 </div>
               )}
@@ -483,7 +496,7 @@ export function EditorModal({
 
       <div className="modal-actions">
         <button type="button" className="secondary" onClick={onClose}>
-          取消
+          {t("app.cancel")}
         </button>
         <button
           type="submit"
@@ -495,7 +508,7 @@ export function EditorModal({
           ) : (
             <Check size={15} />
           )}
-          保存
+          {t("app.save")}
         </button>
       </div>
     </Modal>

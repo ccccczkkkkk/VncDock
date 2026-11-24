@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveLang, translate } from "./i18n";
 import {
   buildHostShareSnippet,
   defaultHostConfig,
@@ -66,13 +67,14 @@ describe("host & snippet helpers", () => {
     expect(parseMissingVncTool("")).toBeNull();
   });
 
-  it("round-trips share snippets and parses URI / host:port shorthands", () => {
+  it("round-trips share snippets and parses vncdock://, legacy desklink://, and host:port shorthands", () => {
     const json = buildHostShareSnippet({
       host: "100.64.0.12",
       port: 5901,
       os: "windows",
       name: "办公室主机",
     });
+    expect(JSON.parse(json).vncdock).toBe(1);
     const parsed = parseMachineSnippet(json);
     expect(parsed).not.toBeNull();
     expect(parsed?.name).toBe("办公室主机");
@@ -81,14 +83,33 @@ describe("host & snippet helpers", () => {
     expect(parsed?.host).toBe("100.64.0.12");
     expect(parsed?.vncPort).toBe(5901);
 
-    const uriParsed = parseMachineSnippet(
-      "desklink://ssh?host=192.168.1.50&port=2222&user=dev&os=linux&name=DevBox",
+    // Backward-compatible legacy JSON snippet
+    const legacyJson = parseMachineSnippet(
+      '{"desklink":1,"name":"OldBox","os":"linux","mode":"direct","host":"10.0.0.5","vncPort":5902}',
     );
-    expect(uriParsed?.mode).toBe("ssh");
-    expect(uriParsed?.host).toBe("192.168.1.50");
-    expect(uriParsed?.sshPort).toBe(2222);
-    expect(uriParsed?.username).toBe("dev");
-    expect(uriParsed?.name).toBe("DevBox");
+    expect(legacyJson?.name).toBe("OldBox");
+    expect(legacyJson?.host).toBe("10.0.0.5");
+    expect(legacyJson?.vncPort).toBe(5902);
+
+    // Primary vncdock:// URI
+    const vncdockUri = parseMachineSnippet(
+      "vncdock://ssh?host=192.168.1.50&port=2222&user=dev&os=linux&name=DevBox",
+    );
+    expect(vncdockUri?.mode).toBe("ssh");
+    expect(vncdockUri?.host).toBe("192.168.1.50");
+    expect(vncdockUri?.sshPort).toBe(2222);
+    expect(vncdockUri?.username).toBe("dev");
+    expect(vncdockUri?.name).toBe("DevBox");
+
+    // Backward-compatible legacy desklink:// URI
+    const legacyUri = parseMachineSnippet(
+      "desklink://direct?host=192.168.1.60&port=5905&os=macos&name=MacMini",
+    );
+    expect(legacyUri?.mode).toBe("direct");
+    expect(legacyUri?.host).toBe("192.168.1.60");
+    expect(legacyUri?.vncPort).toBe(5905);
+    expect(legacyUri?.os).toBe("macos");
+    expect(legacyUri?.name).toBe("MacMini");
 
     const shortParsed = parseMachineSnippet("192.168.1.20:5900");
     expect(shortParsed?.mode).toBe("direct");
@@ -97,5 +118,26 @@ describe("host & snippet helpers", () => {
 
     expect(parseMachineSnippet("not a valid snippet")).toBeNull();
     expect(parseMachineSnippet("{}")).toBeNull();
+  });
+});
+
+describe("i18n helpers", () => {
+  it("resolves language with configured -> stored -> browser priority", () => {
+    expect(resolveLang("en", "zh", "zh-CN")).toBe("en");
+    expect(resolveLang("zh", "en", "en-US")).toBe("zh");
+    expect(resolveLang("", "en", "zh-CN")).toBe("en");
+    expect(resolveLang("", null, "zh-TW")).toBe("zh");
+    expect(resolveLang("", null, "en-US")).toBe("en");
+    expect(resolveLang(undefined, undefined, undefined)).toBe("en");
+  });
+
+  it("interpolates variables and localizes validation messages", () => {
+    expect(translate("en", "topbar.activeCount", { count: 2 })).toBe("2 active");
+    expect(translate("zh", "topbar.activeCount", { count: 2 })).toBe(
+      "2 个活动连接",
+    );
+    const bad = { ...sampleMachine(), name: "" };
+    expect(validateMachine(bad, "zh")).toBe("请填写机器名称");
+    expect(validateMachine(bad, "en")).toBe("Please enter a machine name");
   });
 });

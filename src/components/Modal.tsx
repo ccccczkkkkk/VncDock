@@ -1,5 +1,6 @@
 import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useI18n } from "../i18n";
 
 export function Modal({
   title,
@@ -16,6 +17,7 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const { t } = useI18n();
   const dialog = useRef<HTMLElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -82,7 +84,7 @@ export function Modal({
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭"
+            aria-label={t("app.close")}
             onClick={onClose}
           >
             <X size={18} />

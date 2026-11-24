@@ -279,7 +279,7 @@ fn startup_script(m: &Machine, ephemeral: Option<(&str, [u8; 8])>) -> String {
         let octal: String = bytes.iter().map(|b| format!("\\0{:03o}", b)).collect();
         (
             format!(
-                "umask 077\ndesk_pass=\"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\"\nprintf '%b' '{octal}' > \"$desk_pass\"\nchmod 600 \"$desk_pass\"",
+                "umask 077\ndesk_pass=\"${{XDG_RUNTIME_DIR:-/tmp}}/vncdock-vnc-$(id -u)-{port}.pass\"\nprintf '%b' '{octal}' > \"$desk_pass\"\nchmod 600 \"$desk_pass\"",
                 port = m.vnc_port,
             ),
             "systemctl --user stop \"$unit.service\" >/dev/null 2>&1 || true".to_string(),
@@ -291,7 +291,7 @@ fn startup_script(m: &Machine, ephemeral: Option<(&str, [u8; 8])>) -> String {
                 "desk_pass={pass}\nif [ ! -r \"$desk_pass\" ]; then echo '找不到 VNC 密码文件，请先在远端运行 x11vnc -storepasswd，或切换为自动临时密码模式'; exit 1; fi",
                 pass = remote_path(&m.remote_password_file),
             ),
-            "if systemctl --user is-active --quiet \"$unit.service\"; then echo 'DeskLink VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi".to_string(),
+            "if systemctl --user is-active --quiet \"$unit.service\"; then echo 'VncDock VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi".to_string(),
             "desk_plain_pw=''".to_string(),
         )
     };
@@ -302,7 +302,7 @@ desk_display=$(printf '%s\n' "$desk_env" | sed -n 's/^DISPLAY=//p' | head -n 1)
 desk_auth=$(printf '%s\n' "$desk_env" | sed -n 's/^XAUTHORITY=//p' | head -n 1)
 desk_type=$(printf '%s\n' "$desk_env" | sed -n 's/^XDG_SESSION_TYPE=//p' | head -n 1 | tr '[:upper:]' '[:lower:]')
 desk_de=$(printf '%s\n' "$desk_env" | sed -n 's/^XDG_CURRENT_DESKTOP=//p' | head -n 1 | tr '[:upper:]' '[:lower:]')
-unit=desklink-vnc-{port}
+unit=vncdock-vnc-{port}
 {plain_pw_setup}
 
 if [ "$desk_type" = "wayland" ]; then
@@ -341,9 +341,9 @@ if [ "$desk_type" = "wayland" ]; then
       {unit_pre}
       systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
       umask 077
-      wayvnc_cfg="${{XDG_RUNTIME_DIR:-/tmp}}/desklink-wayvnc-$(id -u)-{port}.conf"
+      wayvnc_cfg="${{XDG_RUNTIME_DIR:-/tmp}}/vncdock-wayvnc-$(id -u)-{port}.conf"
       if [ -n "$desk_plain_pw" ]; then
-        printf 'enable_auth=true\nusername=desklink\npassword=%s\n' "$desk_plain_pw" > "$wayvnc_cfg"
+        printf 'enable_auth=true\nusername=vncdock\npassword=%s\n' "$desk_plain_pw" > "$wayvnc_cfg"
       else
         printf 'enable_auth=false\n' > "$wayvnc_cfg"
       fi
@@ -379,7 +379,7 @@ async fn stop_managed_vnc(ssh: &SshHandle, port: u16) {
     let cmd = format!(
         "sh -c {}",
         shell_quote(&format!(
-            "systemctl --user stop desklink-vnc-{port}.service >/dev/null 2>&1 || true; rm -f \"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-vnc-$(id -u)-{port}.pass\" \"${{XDG_RUNTIME_DIR:-/tmp}}/desklink-wayvnc-$(id -u)-{port}.conf\""
+            "systemctl --user stop vncdock-vnc-{port}.service >/dev/null 2>&1 || true; rm -f \"${{XDG_RUNTIME_DIR:-/tmp}}/vncdock-vnc-$(id -u)-{port}.pass\" \"${{XDG_RUNTIME_DIR:-/tmp}}/vncdock-wayvnc-$(id -u)-{port}.conf\""
         ))
     );
     let _ = tokio::time::timeout(Duration::from_secs(3), exec_remote(ssh, cmd)).await;
@@ -567,7 +567,7 @@ async fn prepare(
             }
             if !ok {
                 return Err(format!(
-                    "x11vnc 启动后仍未就绪（{}）；请检查图形会话及 journalctl --user -u desklink-vnc-{}",
+                    "x11vnc 启动后仍未就绪（{}）；请检查图形会话及 journalctl --user -u vncdock-vnc-{}",
                     last_err.unwrap_or_default(),
                     m.vnc_port
                 ));
@@ -607,7 +607,7 @@ async fn prepare(
                     }
                     if !ok {
                         return Err(format!(
-                            "x11vnc 启动后仍未就绪；请检查图形会话及 journalctl --user -u desklink-vnc-{}",
+                            "x11vnc 启动后仍未就绪；请检查图形会话及 journalctl --user -u vncdock-vnc-{}",
                             m.vnc_port
                         ));
                     }

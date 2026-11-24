@@ -1,3 +1,5 @@
+import { Lang, translate } from "./i18n";
+
 export type Machine = {
   id: string;
   name: string;
@@ -20,7 +22,10 @@ export type Machine = {
   note: string;
 };
 
-export type Settings = { viewerPath: string };
+export type Settings = {
+  viewerPath: string;
+  language?: "" | "zh" | "en";
+};
 
 export type HostConfig = {
   port: number;
@@ -94,22 +99,24 @@ export const newMachine = (): Machine => ({
 export const usesEphemeralVnc = (m: Machine) =>
   m.mode === "ssh" && m.autoStart && (m.vncAuth ?? "auto") === "auto";
 
-export function validateMachine(m: Machine): string | null {
-  if (!m.name.trim()) return "请填写机器名称";
+export function validateMachine(m: Machine, lang: Lang = "zh"): string | null {
+  if (!m.name.trim()) return translate(lang, "validate.name");
   if (!m.host.trim() || /[\s/]/.test(m.host))
-    return "请输入有效的 IP 地址或主机名";
+    return translate(lang, "validate.host");
   if (
     ![m.sshPort, m.vncPort].every(
       (n) => Number.isInteger(n) && n > 0 && n < 65536,
     )
   )
-    return "端口必须为 1–65535 的整数";
-  if (m.mode === "ssh" && !m.username.trim()) return "请填写 SSH 用户名";
-  if (m.mode === "ssh" && !m.vncHost.trim()) return "请填写 SSH 侧 VNC 地址";
+    return translate(lang, "validate.port");
+  if (m.mode === "ssh" && !m.username.trim())
+    return translate(lang, "validate.username");
+  if (m.mode === "ssh" && !m.vncHost.trim())
+    return translate(lang, "validate.vncHost");
   if (m.mode === "ssh" && m.auth === "key" && !m.keyPath.trim())
-    return "请选择私钥文件";
+    return translate(lang, "validate.keyPath");
   if (m.autoStart && m.mode === "ssh" && !/^:\d+(\.\d+)?$/.test(m.display))
-    return "显示号格式应为 :0 或 :1";
+    return translate(lang, "validate.display");
   return null;
 }
 
@@ -140,6 +147,7 @@ export function filterMachines(
 
 export function parseMissingVncTool(
   detail?: string | null,
+  lang: Lang = "zh",
 ): { tool: string; message: string } | null {
   if (!detail) return null;
   const trimmed = detail.trim();
@@ -151,7 +159,7 @@ export function parseMissingVncTool(
   if (!tool) return null;
   const message =
     (idx >= 0 ? rest.slice(idx + 1).trim() : "") ||
-    `远端未安装 ${tool}，无法共享桌面`;
+    translate(lang, "missingTool.fallback", { tool });
   return { tool, message };
 }
 
@@ -170,8 +178,8 @@ export function buildHostShareSnippet(opts: {
   name?: string;
 }): string {
   const payload = {
-    desklink: 1,
-    name: opts.name?.trim() || "本机桌面",
+    vncdock: 1,
+    name: opts.name?.trim() || "Local Desktop",
     os: normalizeOs(opts.os),
     mode: "direct" as const,
     host: (opts.host ?? "").trim(),
@@ -184,12 +192,13 @@ export function parseMachineSnippet(raw: string): Machine | null {
   const text = raw.trim();
   if (!text) return null;
 
-  // 1. JSON snippet (produced by DeskLink or compatible object)
+  // 1. JSON snippet (produced by VncDock, legacy DeskLink, or compatible object)
   if (text.startsWith("{")) {
     try {
       const obj = JSON.parse(text) as Record<string, unknown>;
       if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
       const hasKnownField =
+        "vncdock" in obj ||
         "desklink" in obj ||
         "host" in obj ||
         "vncPort" in obj ||
@@ -223,7 +232,7 @@ export function parseMachineSnippet(raw: string): Machine | null {
       const name =
         typeof obj.name === "string" && obj.name.trim()
           ? obj.name.trim()
-          : host || "远程机器";
+          : host || "Remote Machine";
       const username =
         typeof obj.username === "string" ? obj.username.trim() : "";
       const group =
@@ -250,8 +259,8 @@ export function parseMachineSnippet(raw: string): Machine | null {
     }
   }
 
-  // 2. desklink:// URI format
-  if (/^desklink:\/\//i.test(text)) {
+  // 2. vncdock:// or legacy desklink:// URI format
+  if (/^(?:vncdock|desklink):\/\//i.test(text)) {
     try {
       const url = new URL(text);
       const mode = url.hostname.toLowerCase() === "ssh" ? "ssh" : "direct";
@@ -281,7 +290,7 @@ export function parseMachineSnippet(raw: string): Machine | null {
       const base = newMachine();
       return {
         ...base,
-        name: (params.get("name") ?? "").trim() || host || "远程机器",
+        name: (params.get("name") ?? "").trim() || host || "Remote Machine",
         os: normalizeOs(params.get("os") ?? undefined),
         mode,
         host,

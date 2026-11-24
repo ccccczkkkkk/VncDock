@@ -46,14 +46,14 @@ try {
         npm.cmd run tauri dev
         if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
     } else {
-        # Embed standalone TigerVNC vncviewer.exe directly inside DeskLink.exe via build.rs
+        # Embed standalone TigerVNC vncviewer.exe directly inside VncDock.exe via build.rs
         $embedViewer = Find-ViewerBinary
         if ($embedViewer) {
-            $env:DESKLINK_EMBED_VIEWER = $embedViewer
-            Write-Host "Embedding TigerVNC Viewer into single-file DeskLink.exe: $embedViewer"
+            $env:VNCDOCK_EMBED_VIEWER = $embedViewer
+            Write-Host "Embedding TigerVNC Viewer into single-file VncDock.exe: $embedViewer"
         } else {
-            Remove-Item Env:DESKLINK_EMBED_VIEWER -ErrorAction SilentlyContinue
-            Write-Host "Note: vncviewer.exe not found locally; DeskLink.exe will be built without an embedded viewer."
+            Remove-Item Env:VNCDOCK_EMBED_VIEWER -ErrorAction SilentlyContinue
+            Write-Host "Note: vncviewer.exe not found locally; VncDock.exe will be built without an embedded viewer."
         }
 
         npm.cmd run tauri build -- --no-bundle
@@ -64,16 +64,16 @@ try {
         $outDir = Join-Path $projectRoot "outputs\v$version"
         New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-        $builtExe = Join-Path $projectRoot 'src-tauri\target\release\desklink.exe'
-        $destExe = Join-Path $outDir 'DeskLink.exe'
+        $builtExe = Join-Path $projectRoot 'src-tauri\target\release\vncdock.exe'
+        $destExe = Join-Path $outDir 'VncDock.exe'
         Copy-Item -LiteralPath $builtExe -Destination $destExe -Force
 
         $exeHash = (Get-FileHash -LiteralPath $destExe -Algorithm SHA256).Hash
-        Set-Content -LiteralPath (Join-Path $outDir 'SHA256SUMS.txt') -Value "$exeHash  DeskLink.exe" -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $outDir 'SHA256SUMS.txt') -Value "$exeHash  VncDock.exe" -Encoding ASCII
 
         Write-Host "Release artifact archived to: $destExe"
     }
 } finally {
-    Remove-Item Env:DESKLINK_EMBED_VIEWER -ErrorAction SilentlyContinue
+    Remove-Item Env:VNCDOCK_EMBED_VIEWER -ErrorAction SilentlyContinue
     if ($adapterProcess -and -not $adapterProcess.HasExited) { Stop-Process -Id $adapterProcess.Id }
 }
