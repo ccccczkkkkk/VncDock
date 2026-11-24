@@ -36,10 +36,12 @@ fn active(phase: &str) -> bool {
 }
 #[tauri::command]
 fn load_config(app: tauri::AppHandle, state: State<AppState>) -> Result<Config, String> {
-    let _g = state.config_lock.lock().unwrap();
+    let _g = lock(&state.config_lock);
     let mut c = store::read(&app)?;
-    if c.settings.viewer_path.is_empty() {
-        if let Some(p) = store::discover_viewer() {
+    let needs_viewer =
+        c.settings.viewer_path.is_empty() || !std::path::Path::new(&c.settings.viewer_path).is_file();
+    if needs_viewer {
+        if let Some(p) = store::ensure_embedded_viewer(&app).or_else(store::discover_viewer) {
             c.settings.viewer_path = p;
             store::write(&app, &c)?
         }
@@ -169,8 +171,8 @@ fn save_settings(
     Ok(c)
 }
 #[tauri::command]
-fn discover_viewer() -> Option<String> {
-    store::discover_viewer()
+fn discover_viewer(app: tauri::AppHandle) -> Option<String> {
+    store::ensure_embedded_viewer(&app).or_else(store::discover_viewer)
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,11 +265,16 @@ fn connect_machine(
         .cloned()
         .ok_or("机器不存在")?;
     m.validate()?;
-    let viewer = if m.viewer_path.is_empty() {
+    let mut viewer = if m.viewer_path.is_empty() {
         c.settings.viewer_path.clone()
     } else {
         m.viewer_path.clone()
     };
+    if viewer.is_empty() || !std::path::Path::new(&viewer).is_file() {
+        if let Some(embedded) = store::ensure_embedded_viewer(&app) {
+            viewer = embedded;
+        }
+    }
     store::validate_viewer(&viewer)?;
     let pin = c.known_hosts.get(&m.host_key()).cloned();
     if m.mode == "ssh" && pin.is_none() {

@@ -5,6 +5,59 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+include!(concat!(env!("OUT_DIR"), "/embedded_viewer.rs"));
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn extract_embedded_to(base_dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let bin_dir = base_dir.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("无法创建内置组件目录：{e}"))?;
+    let target = bin_dir.join(name);
+    let stamp = bin_dir.join(format!("{name}.stamp"));
+    let expected = format!("{}:{:016x}", bytes.len(), fnv1a64(bytes));
+
+    if target.is_file() {
+        if let Ok(existing) = fs::read_to_string(&stamp) {
+            if existing.trim() == expected {
+                return Ok(target);
+            }
+        }
+    }
+
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(&bin_dir).map_err(|e| format!("无法写入内置 Viewer：{e}"))?;
+    use std::io::Write;
+    tmp.write_all(bytes)
+        .map_err(|e| format!("无法写入内置 Viewer：{e}"))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("无法刷新内置 Viewer：{e}"))?;
+    tmp.persist(&target)
+        .map_err(|e| format!("无法保存内置 Viewer：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+    }
+    let _ = fs::write(&stamp, expected);
+    Ok(target)
+}
+
+pub fn ensure_embedded_viewer(app: &AppHandle) -> Option<String> {
+    let bytes = EMBEDDED_VIEWER?;
+    let base_dir = config_path(app).ok()?.parent()?.to_path_buf();
+    extract_embedded_to(&base_dir, EMBEDDED_VIEWER_NAME, bytes)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = if let Ok(p) = std::env::var("DESKLINK_DATA_DIR") {
         PathBuf::from(p)
@@ -285,6 +338,19 @@ mod tests {
         fs::write(&bundled, b"stub").unwrap();
         let found = discover_vnc_server_from(Some(dir.path())).unwrap();
         assert_eq!(PathBuf::from(found), bundled);
+    }
+    #[test]
+    fn extracts_and_reuses_embedded_viewer_by_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = b"mock-vncviewer-binary-v1";
+        let path = extract_embedded_to(dir.path(), "vncviewer.exe", payload).unwrap();
+        assert!(path.is_file());
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        let path2 = extract_embedded_to(dir.path(), "vncviewer.exe", payload).unwrap();
+        assert_eq!(path, path2);
+        let payload_v2 = b"mock-vncviewer-binary-v2-updated";
+        let path3 = extract_embedded_to(dir.path(), "vncviewer.exe", payload_v2).unwrap();
+        assert_eq!(fs::read(&path3).unwrap(), payload_v2);
     }
 }
 

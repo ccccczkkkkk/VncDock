@@ -9,18 +9,23 @@ if (Test-Path -LiteralPath (Join-Path $projectRoot 'work\cargo\bin\cargo.exe')) 
     $env:Path = "$env:CARGO_HOME\bin;$env:Path"
 }
 
-function Copy-FirstExisting {
-    param(
-        [string[]]$CandidatePaths,
-        [string]$DestinationDir
-    )
-    foreach ($candidate in $CandidatePaths) {
-        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            New-Item -ItemType Directory -Force -Path $DestinationDir | Out-Null
-            $destFile = Join-Path $DestinationDir (Split-Path -Leaf $candidate)
-            Copy-Item -LiteralPath $candidate -Destination $destFile -Force
-            return $destFile
+function Find-ViewerBinary {
+    $vendorViewer = Join-Path $projectRoot 'src-tauri\vendor\tigervnc\vncviewer.exe'
+    if (Test-Path -LiteralPath $vendorViewer -PathType Leaf) { return $vendorViewer }
+
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+    foreach ($root in $roots) {
+        $candidate = Join-Path $root 'TigerVNC\vncviewer.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        foreach ($sub in @('Downloads', 'Desktop')) {
+            $dir = Join-Path $env:USERPROFILE $sub
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+                $match = Get-ChildItem -LiteralPath $dir -File -Filter 'vncviewer*.exe' | Select-Object -First 1
+                if ($match) { return $match.FullName }
+            }
         }
     }
     return $null
@@ -41,6 +46,16 @@ try {
         npm.cmd run tauri dev
         if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
     } else {
+        # Embed standalone TigerVNC vncviewer.exe directly inside DeskLink.exe via build.rs
+        $embedViewer = Find-ViewerBinary
+        if ($embedViewer) {
+            $env:DESKLINK_EMBED_VIEWER = $embedViewer
+            Write-Host "Embedding TigerVNC Viewer into single-file DeskLink.exe: $embedViewer"
+        } else {
+            Remove-Item Env:DESKLINK_EMBED_VIEWER -ErrorAction SilentlyContinue
+            Write-Host "Note: vncviewer.exe not found locally; DeskLink.exe will be built without an embedded viewer."
+        }
+
         npm.cmd run tauri build -- --no-bundle
         if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 
@@ -53,64 +68,12 @@ try {
         $destExe = Join-Path $outDir 'DeskLink.exe'
         Copy-Item -LiteralPath $builtExe -Destination $destExe -Force
 
-        # Portable TigerVNC bundling:
-        # 1. Prefer binaries (and any required DLLs) placed in src-tauri\vendor\tigervnc\
-        # 2. Fall back to common local TigerVNC / TightVNC install paths for viewer/server
-        $vendorSrc = Join-Path $projectRoot 'src-tauri\vendor\tigervnc'
-        $vendorDest = Join-Path $outDir 'vendor\tigervnc'
-
-        if (Test-Path -LiteralPath $vendorSrc -PathType Container) {
-            $vendorFiles = Get-ChildItem -LiteralPath $vendorSrc -File | Where-Object { $_.Name -ne '.gitkeep' }
-            if ($vendorFiles.Count -gt 0) {
-                New-Item -ItemType Directory -Force -Path $vendorDest | Out-Null
-                foreach ($file in $vendorFiles) {
-                    Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $vendorDest $file.Name) -Force
-                }
-            }
-        }
-
-        $programFilesRoots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-
-        if (-not (Test-Path -LiteralPath (Join-Path $vendorDest 'vncviewer.exe') -PathType Leaf)) {
-            $viewerCandidates = $programFilesRoots | ForEach-Object { Join-Path $_ 'TigerVNC\vncviewer.exe' }
-            Copy-FirstExisting -CandidatePaths $viewerCandidates -DestinationDir $vendorDest | Out-Null
-        }
-
-        if (-not (Test-Path -LiteralPath (Join-Path $vendorDest 'winvnc4.exe') -PathType Leaf)) {
-            $tigerServerCandidates = $programFilesRoots | ForEach-Object { Join-Path $_ 'TigerVNC\winvnc4.exe' }
-            Copy-FirstExisting -CandidatePaths $tigerServerCandidates -DestinationDir $vendorDest | Out-Null
-        }
-
-        if (-not (Test-Path -LiteralPath (Join-Path $vendorDest 'tvnserver.exe') -PathType Leaf)) {
-            $tightServerCandidates = $programFilesRoots | ForEach-Object { Join-Path $_ 'TightVNC\tvnserver.exe' }
-            Copy-FirstExisting -CandidatePaths $tightServerCandidates -DestinationDir $vendorDest | Out-Null
-        }
-
-        # Generate SHA256SUMS.txt for DeskLink.exe and any bundled TigerVNC binaries
-        $checksumLines = [System.Collections.Generic.List[string]]::new()
         $exeHash = (Get-FileHash -LiteralPath $destExe -Algorithm SHA256).Hash
-        $checksumLines.Add("$exeHash  DeskLink.exe")
+        Set-Content -LiteralPath (Join-Path $outDir 'SHA256SUMS.txt') -Value "$exeHash  DeskLink.exe" -Encoding ASCII
 
-        $bundledFiles = @()
-        if (Test-Path -LiteralPath $vendorDest -PathType Container) {
-            $bundledFiles = Get-ChildItem -LiteralPath $vendorDest -File -Recurse | Sort-Object FullName
-            foreach ($file in $bundledFiles) {
-                $relPath = $file.FullName.Substring($outDir.Length).TrimStart('\', '/').Replace('\', '/')
-                $fileHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-                $checksumLines.Add("$fileHash  $relPath")
-            }
-        }
-
-        Set-Content -LiteralPath (Join-Path $outDir 'SHA256SUMS.txt') -Value $checksumLines -Encoding ASCII
-
-        Write-Host "Release artifact archived to: $outDir"
-        if ($bundledFiles.Count -gt 0) {
-            $names = ($bundledFiles | ForEach-Object { $_.Name }) -join ', '
-            Write-Host "Bundled portable TigerVNC files ($($bundledFiles.Count)): $names"
-        } else {
-            Write-Host "Note: No local TigerVNC binaries found to bundle (place binaries in src-tauri\vendor\tigervnc\ for portable packaging)."
-        }
+        Write-Host "Release artifact archived to: $destExe"
     }
 } finally {
+    Remove-Item Env:DESKLINK_EMBED_VIEWER -ErrorAction SilentlyContinue
     if ($adapterProcess -and -not $adapterProcess.HasExited) { Stop-Process -Id $adapterProcess.Id }
 }
