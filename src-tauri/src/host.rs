@@ -18,6 +18,7 @@ struct HostRuntime {
     backend: String,
     current_password: Option<Zeroizing<String>>,
     child: Option<Child>,
+    builtin_server: Option<crate::win_vnc::ServerHandle>,
     _password_file: Option<vnc::PasswordFile>,
     _temp_dir: Option<tempfile::TempDir>,
 }
@@ -86,36 +87,37 @@ pub fn resolve_host_password(
 fn detect_env(cfg: &HostConfig) -> EnvInfo {
     #[cfg(target_os = "windows")]
     {
-        let bin = if !cfg.server_path.is_empty() {
+        if !cfg.server_path.is_empty() {
             if Path::new(&cfg.server_path).is_file() {
-                Some(cfg.server_path.clone())
-            } else {
-                None
+                let backend = infer_windows_backend(&cfg.server_path).to_string();
+                return EnvInfo {
+                    platform: "windows".into(),
+                    desktop_env: "Windows".into(),
+                    backend: backend.clone(),
+                    installed: true,
+                    binary: Some(cfg.server_path.clone()),
+                    missing_tool: None,
+                    detail: format!("使用自定义 {backend} 服务端，可随时开启本机被控"),
+                };
             }
-        } else {
-            store::discover_vnc_server()
-        };
-        if let Some(path) = bin {
-            let backend = infer_windows_backend(&path).to_string();
-            EnvInfo {
-                platform: "windows".into(),
-                desktop_env: "Windows".into(),
-                backend: backend.clone(),
-                installed: true,
-                binary: Some(path),
-                missing_tool: None,
-                detail: format!("已检测到 {backend} 服务端，可随时开启本机被控"),
-            }
-        } else {
-            EnvInfo {
+            return EnvInfo {
                 platform: "windows".into(),
                 desktop_env: "Windows".into(),
                 backend: "none".into(),
                 installed: false,
                 binary: None,
-                missing_tool: Some("tigervnc".into()),
-                detail: "未检测到本机 VNC 服务端（TigerVNC / TightVNC），请在下方指定程序路径或使用便携版内置组件".into(),
-            }
+                missing_tool: None,
+                detail: "指定的服务端程序不存在，请清空路径以使用内置 VNC 服务端".into(),
+            };
+        }
+        EnvInfo {
+            platform: "windows".into(),
+            desktop_env: "Windows".into(),
+            backend: "Built-in VNC".into(),
+            installed: true,
+            binary: None,
+            missing_tool: None,
+            detail: "已内置 Windows 被控服务，无需额外安装，点击即可开启".into(),
         }
     }
 
@@ -283,6 +285,9 @@ fn fixed_password_is_saved() -> bool {
 }
 
 fn cleanup_runtime(rt: &mut HostRuntime) {
+    if let Some(srv) = rt.builtin_server.take() {
+        srv.stop();
+    }
     if let Some(mut child) = rt.child.take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -389,9 +394,9 @@ impl HostManager {
         #[cfg(not(target_os = "macos"))]
         {
             let env = detect_env(cfg);
-            let Some(bin) = env.binary.clone() else {
+            if !env.installed {
                 return Err(env.detail);
-            };
+            }
             let saved_fixed = if cfg.use_fixed_password {
                 store::password("local-host", "vnc")?
             } else {
@@ -399,32 +404,49 @@ impl HostManager {
             };
             let password = resolve_host_password(cfg, saved_fixed)?;
 
-            let (mut spawned_child, pf_holder, tmp_holder): (
+            // Stop any previously running host before binding the port again
+            {
+                let mut rt = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                cleanup_runtime(&mut rt);
+            }
+
+            let (mut spawned_child, builtin_holder, pf_holder, tmp_holder): (
                 Option<Child>,
+                Option<crate::win_vnc::ServerHandle>,
                 Option<vnc::PasswordFile>,
                 Option<tempfile::TempDir>,
             ) = {
                 #[cfg(target_os = "windows")]
                 {
-                    use std::os::windows::process::CommandExt;
-                    let pf = vnc::PasswordFile::new(&password)?;
-                    let mut cmd = Command::new(&bin);
-                    cmd.args(["-rfbport", &cfg.port.to_string()])
-                        .arg("-PasswordFile")
-                        .arg(&pf.path)
-                        .args(["-SecurityTypes", "VncAuth", "-AlwaysShared", "1"])
-                        .creation_flags(0x08000000)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null());
-                    let child = cmd
-                        .spawn()
-                        .map_err(|e| format!("无法启动本机 VNC 服务端：{e}"))?;
-                    (Some(child), Some(pf), None)
+                    if let Some(bin) = env.binary.clone() {
+                        use std::os::windows::process::CommandExt;
+                        let pf = vnc::PasswordFile::new(&password)?;
+                        let mut cmd = Command::new(&bin);
+                        cmd.args(["-rfbport", &cfg.port.to_string()])
+                            .arg("-PasswordFile")
+                            .arg(&pf.path)
+                            .args(["-SecurityTypes", "VncAuth", "-AlwaysShared", "1"])
+                            .creation_flags(0x08000000)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null());
+                        let child = cmd
+                            .spawn()
+                            .map_err(|e| format!("无法启动本机 VNC 服务端：{e}"))?;
+                        (Some(child), None, Some(pf), None)
+                    } else {
+                        let srv =
+                            crate::win_vnc::start_windows_server(cfg.port, password.clone())
+                                .await?;
+                        (None, Some(srv), None, None)
+                    }
                 }
 
                 #[cfg(target_os = "linux")]
                 {
+                    let Some(bin) = env.binary.clone() else {
+                        return Err(env.detail);
+                    };
                     let mut spawned_child = None;
                     let mut pf_holder = None;
                     let mut tmp_holder = None;
@@ -530,7 +552,7 @@ impl HostManager {
                             pf_holder = Some(pf);
                         }
                     }
-                    (spawned_child, pf_holder, tmp_holder)
+                    (spawned_child, None, pf_holder, tmp_holder)
                 }
             };
 
@@ -553,6 +575,7 @@ impl HostManager {
                 rt.backend = env.backend;
                 rt.current_password = Some(password);
                 rt.child = spawned_child;
+                rt.builtin_server = builtin_holder;
                 rt._password_file = pf_holder;
                 rt._temp_dir = tmp_holder;
             }

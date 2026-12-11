@@ -1,87 +1,66 @@
 # VncDock
 
-[简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
-**VncDock** is a lightweight, local-first remote desktop connection manager and local host controller built with Tauri 2, React, TypeScript, and Rust. Designed for private LAN and Tailscale self-use, it manages SSH tunnels, launches TigerVNC Viewer in a dedicated window, and shares your local desktop—with zero cloud accounts, relay servers, or telemetry.
+A lightweight, local-first remote desktop manager for **LAN / Tailscale** environments. Connect across Windows, macOS, and Linux without cloud accounts or relay servers.
 
 ## Highlights
 
-- **Bilingual UI (English / 简体中文)**: Auto-detects system language with instant switching from the sidebar or Settings.
-- **Client & Local Host Mode (Windows / macOS / Linux)**:
-  - **Client**: Organize machines with cards, groups, search, and quick paste-import (`vncdock://`, JSON snippet, or `host:port`).
-  - **Local Host**: Share the current machine over LAN or Tailscale. Defaults to a fresh random 8-character ASCII password per session, with an optional fixed password stored in the OS keyring.
-    - **Windows**: Starts and stops a local TigerVNC (`winvnc4.exe`) or TightVNC (`tvnserver.exe`) server cleanly with a protected temporary password file.
-    - **Linux**: Auto-detects `XDG_SESSION_TYPE` (X11 vs Wayland) and desktop environment (GNOME, wlroots/Sway/Hyprland, KDE) to manage `x11vnc`, `wayvnc`, `grdctl`, or `krfb`, with one-click local installation (`apt-get`, `dnf`, `pacman`).
-    - **macOS**: Probes local Screen Sharing availability on the configured port and provides clear manual setup instructions without auto-opening System Settings.
-- **Linux X11 & Wayland Remote Auto-Start**: Over SSH, VncDock detects X11 vs Wayland and automatically starts `x11vnc`, `grdctl` (GNOME), `wayvnc` (wlroots), or `krfb` (KDE). If the required server tool is missing on the remote machine, VncDock offers inline one-click installation over SSH.
-- **Single-File Embedded TigerVNC**: On Windows (and optionally macOS/Linux), `build.ps1` / `build.sh` can embed `vncviewer` directly into the `VncDock` binary via `VNCDOCK_EMBED_VIEWER`, eliminating the need for a separate TigerVNC Viewer installation.
-- **Security by Default**:
-  - SSH password or private-key authentication with pinned SHA-256 host fingerprints.
-  - Dynamic loopback port forwarding; multiple simultaneous sessions.
-  - Native OS keyring storage (`local.vncdock.app`); passwords are never written to `connections.json`, logs, or command-line arguments.
-  - Protected temporary TigerVNC password files cleaned up automatically on Viewer exit.
+- **Zero-friction Linux access**: Connect over SSH with automatic desktop detection (X11 / Wayland), one-click remote `x11vnc`/`wayvnc` installation, and ephemeral one-time VNC passwords.
+- **Built-in Windows Host**: Windows builds include both an embedded TigerVNC Viewer and a built-in Rust VNC Server — double-click `VncDock.exe` to control others or share your own screen.
+- **Native macOS & Linux Host**: Reuses macOS Screen Sharing and Linux X11/Wayland VNC servers with random or fixed passwords.
+- **Local-first security**: Machine configs stay in local JSON; credentials live in your OS keychain (Windows Credential Manager / macOS Keychain / Linux Secret Service).
 
 ## Quick Start
 
-1. Download the release binary for your platform (or build it locally with `.\scripts\build.ps1` / `./scripts/build.sh`).
-2. Launch **VncDock**. If built with an embedded TigerVNC Viewer, no extra viewer setup is required; otherwise check the detected TigerVNC path in **Settings**.
-3. Click **Add Machine** (or **Paste Import** to import a `vncdock://` URI or `IP:port` snippet), then click **Connect**.
-4. Verify the SSH host fingerprint on first connection and enter your credentials. Enable **Save to system credential store** for one-click reconnection next time.
-5. To share the current computer, open **Local Host** in the sidebar, pick a port (default `5900`), and click **Start Sharing**. Copy the generated connection snippet to import on another machine.
+Both machines only need to reach each other over **LAN** or a virtual network like **Tailscale** / **ZeroTier**.
 
-## Embedded / Portable TigerVNC
+| Direction | Recommended Mode | What You Need |
+| :--- | :--- | :--- |
+| **Windows / macOS → Linux** | **SSH + Auto-start** | Linux has SSH enabled and an active desktop session. Missing `x11vnc`/`wayvnc` can be installed in one click from the card. |
+| **macOS / Linux / Windows → Windows** | **VNC Direct** | Open **Local Host** in VncDock on Windows and click **Start** (uses built-in VNC server, no extra software required). |
+| **Windows / Linux / macOS → macOS** | **VNC Direct** | Enable **System Settings → General → Sharing → Screen Sharing** on macOS and set a VNC password. |
 
-- **Embedded single-file build**: Place `vncviewer.exe` (Windows) or `vncviewer` (macOS/Linux) in `src-tauri/vendor/tigervnc/`, or set `VNCDOCK_EMBED_VIEWER=/path/to/vncviewer` before running the build script. `scripts/build.ps1` also auto-detects local TigerVNC installations in `Program Files`, `Downloads`, or `Desktop`.
-- **Portable side-by-side discovery**: At runtime, VncDock checks `<exe_dir>/vendor/tigervnc/` and `<exe_dir>/` first before falling back to system installations and `PATH`.
-- `src-tauri/vendor/` is git-ignored so large binaries are never committed.
+> **Tip**: On the host machine, click **Copy Connection Config** in **Local Host**, then click **Paste Import** on the client machine to add it in seconds.
 
-## Scope & Limits
+## Architecture
 
-- Built for direct LAN / Tailscale host addresses (no automatic Tailscale IP discovery, no cloud sync, no auto-opening OS settings).
-- Linux `x11vnc` / `wayvnc` requires an active logged-in desktop session; VncDock does not create headless sessions or unlock screens.
-- Standard VNC password auto-fill supports 1–8 ASCII characters; leave blank for Viewer-side authentication prompts.
-- Configuration is stored in the OS Tauri app config directory (`local.vncdock.app/connections.json`). Set `VNCDOCK_DATA_DIR` to use an isolated config directory for testing.
+```
+┌──────────────────────────────────────────────────────────┐
+│  VncDock (Tauri v2 + React UI)                           │
+│  Machine Cards · Local Host Panel · Paste Import         │
+├──────────────────────────────────────────────────────────┤
+│  Rust Core                                               │
+│  • SSH Tunnel & Remote Orchestrator (russh)              │
+│  • RFB Pre-Auth Check & Embedded TigerVNC Viewer         │
+│  • Local Host Manager:                                   │
+│      Windows → Built-in RFB 3.8 Server (GDI + SendInput) │
+│      Linux   → x11vnc / wayvnc / grdctl / krfb           │
+│      macOS   → Native Screen Sharing status check        │
+│  • OS Keychain Storage (keyring)                         │
+└──────────────────────────────────────────────────────────┘
+```
 
 ## Development & Build
 
-### Prerequisites
-
-- **Node.js** 20+
-- **Rust** stable toolchain
-- **Tauri 2 platform dependencies**:
-  - **Windows**: MSVC C++ Build Tools + WebView2
-  - **macOS**: Xcode Command Line Tools
-  - **Linux (Debian/Ubuntu)**: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
-
-### Build Commands
-
-**Windows (PowerShell):**
-
-```powershell
-npm ci
-.\scripts\build.ps1 -Dev     # Development mode
-.\scripts\build.ps1          # Release build -> outputs\v0.5.2\VncDock.exe
-```
-
-**macOS / Linux:**
+Requires **Node.js 20+** and **Rust (stable)**.
 
 ```bash
-npm ci
-./scripts/build.sh --dev     # Development mode
-./scripts/build.sh           # Release build -> outputs/v0.5.2/
-```
-
-### Verification & Tests
-
-```bash
+# Tests & frontend build
+npm install
 npm test
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-## Project Layout
-
-- `src/`: React + TypeScript frontend (`App.tsx`, `i18n.ts`, `model.ts`, `api.ts`, `components/`).
-- `src-tauri/src/`: Rust backend (`main.rs`, `host.rs`, `connection.rs`, `store.rs`, `vnc.rs`, `model.rs`).
-- `scripts/build.ps1`, `scripts/build.sh`: Cross-platform dev/release build and archiving scripts.
-- `.github/workflows/release.yml`: Multi-platform GitHub Actions release workflow (Windows, macOS, Linux).
+- **Windows** (embeds local `vncviewer.exe` if found and archives to `outputs/v<version>/VncDock.exe`):
+  ```powershell
+  .\scripts\build.ps1          # Release
+  .\scripts\build.ps1 -Dev     # Dev window
+  ```
+- **macOS / Linux**:
+  ```bash
+  ./scripts/build.sh           # Release
+  ./scripts/build.sh --dev     # Dev window
+  ```
+- **Multi-platform CI**: Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build Windows, macOS, and Linux artifacts automatically.

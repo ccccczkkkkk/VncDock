@@ -277,6 +277,7 @@ fn discover_vnc_server_from(exe_dir: Option<&Path>) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+#[allow(dead_code)]
 pub fn discover_vnc_server() -> Option<String> {
     let exe_dir = current_exe_dir();
     discover_vnc_server_from(exe_dir.as_deref())

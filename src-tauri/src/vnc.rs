@@ -108,7 +108,7 @@ pub async fn check_banner<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Re
     Ok(())
 }
 
-fn encrypt_vnc_challenge(secret: &str, challenge: &[u8; 16]) -> Result<[u8; 16], String> {
+pub fn encrypt_vnc_challenge(secret: &str, challenge: &[u8; 16]) -> Result<[u8; 16], String> {
     if !secret.is_ascii() || secret.len() > 8 || secret.is_empty() {
         return Err("VNC 密码支持 1–8 位 ASCII 字符".into());
     }

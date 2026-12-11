@@ -4,6 +4,7 @@ mod host;
 mod model;
 mod store;
 mod vnc;
+mod win_vnc;
 use model::*;
 use std::{collections::HashMap, sync::Mutex};
 use tauri::{Emitter, Manager, State};

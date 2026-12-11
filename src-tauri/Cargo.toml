@@ -1,6 +1,6 @@
 [package]
 name = "vncdock"
-version = "0.5.2"
+version = "0.5.3"
 description = "Local remote desktop connection manager"
 edition = "2021"
 
@@ -21,6 +21,7 @@ russh = { version = "0.54", default-features = false, features = ["ring"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service"] }
 uuid = { version = "1", features = ["v4"] }
 des = "0.8"
+flate2 = "1"
 tempfile = "3"
 zeroize = "1"
 
