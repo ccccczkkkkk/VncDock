@@ -15,6 +15,7 @@ export type Machine = {
   vncPort: number;
   autoStart: boolean;
   vncAuth: "auto" | "password";
+  forceTcp?: boolean;
   display: string;
   xauthority: string;
   remotePasswordFile: string;
@@ -89,6 +90,7 @@ export const newMachine = (): Machine => ({
   vncPort: 5900,
   autoStart: false,
   vncAuth: "auto",
+  forceTcp: false,
   display: ":0",
   xauthority: "",
   remotePasswordFile: "~/.vnc/x11vnc.pass",

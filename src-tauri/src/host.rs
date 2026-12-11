@@ -12,6 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 
 #[derive(Default)]
+#[allow(dead_code)]
 struct HostRuntime {
     running: bool,
     port: u16,

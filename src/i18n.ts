@@ -193,6 +193,9 @@ const zh = {
   "editor.autoStartTitle": "自动启动远端桌面服务",
   "editor.autoStartDesc":
     "自动适配 Linux X11 (x11vnc) 与 Wayland (wayvnc / GNOME / KDE)",
+  "editor.forceTcpTitle": "强制稳定 TCP（高丢包弱网优化）",
+  "editor.forceTcpDesc":
+    "延长 TCP 握手与保活容忍，并启用保守 Tight 压缩以提升高丢包网络可用性",
   "editor.credsSection": "登录凭据（存入系统凭据库）",
   "editor.vncAuthLabel": "VNC 认证方式",
   "editor.vncAuthAuto": "自动临时密码",
@@ -510,6 +513,9 @@ const en: Record<MessageKey, string> = {
   "editor.autoStartTitle": "Auto-start remote desktop server",
   "editor.autoStartDesc":
     "Supports Linux X11 (x11vnc) and Wayland (wayvnc / GNOME / KDE)",
+  "editor.forceTcpTitle": "Stable TCP Mode (High Packet-Loss)",
+  "editor.forceTcpDesc":
+    "Extends TCP timeouts & keepalive tolerance and uses conservative Tight compression for lossy links",
   "editor.credsSection": "Credentials (Stored in OS Keyring)",
   "editor.vncAuthLabel": "VNC Auth Mode",
   "editor.vncAuthAuto": "Ephemeral Password",

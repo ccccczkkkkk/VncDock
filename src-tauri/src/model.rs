@@ -23,6 +23,8 @@ pub struct Machine {
     pub auto_start: bool,
     #[serde(default = "default_vnc_auth")]
     pub vnc_auth: String,
+    #[serde(default)]
+    pub force_tcp: bool,
     pub display: String,
     pub xauthority: String,
     pub remote_password_file: String,
@@ -228,6 +230,7 @@ pub fn test_machine() -> Machine {
         vnc_port: 5900,
         auto_start: true,
         vnc_auth: "auto".into(),
+        force_tcp: false,
         display: ":0".into(),
         xauthority: "/run/user/1000/gdm/Xauthority".into(),
         remote_password_file: "~/.vnc/x11vnc.pass".into(),

@@ -36,11 +36,11 @@ impl client::Handler for HostVerifier {
     }
 }
 pub type SshHandle = client::Handle<HostVerifier>;
-fn ssh_config() -> Arc<client::Config> {
+fn ssh_config(force_tcp: bool) -> Arc<client::Config> {
     Arc::new(client::Config {
         inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(20)),
-        keepalive_max: 3,
+        keepalive_interval: Some(Duration::from_secs(if force_tcp { 15 } else { 20 })),
+        keepalive_max: if force_tcp { 8 } else { 3 },
         ..Default::default()
     })
 }
@@ -51,9 +51,10 @@ pub async fn probe(m: &Machine) -> Result<String, String> {
         expected: None,
         observed: observed.clone(),
     };
+    let timeout_secs = if m.force_tcp { 25 } else { 12 };
     let handle = tokio::time::timeout(
-        Duration::from_secs(12),
-        client::connect(ssh_config(), (m.host.as_str(), m.ssh_port), handler),
+        Duration::from_secs(timeout_secs),
+        client::connect(ssh_config(m.force_tcp), (m.host.as_str(), m.ssh_port), handler),
     )
     .await
     .map_err(|_| "连接 SSH 超时，请确认网络和 VPN".to_string())?
@@ -100,9 +101,11 @@ async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, 
         expected: Some(pin.into()),
         observed: observed.clone(),
     };
+    let connect_timeout = Duration::from_secs(if m.force_tcp { 25 } else { 12 });
+    let auth_timeout = Duration::from_secs(if m.force_tcp { 25 } else { 15 });
     let result = tokio::time::timeout(
-        Duration::from_secs(12),
-        client::connect(ssh_config(), (m.host.as_str(), m.ssh_port), handler),
+        connect_timeout,
+        client::connect(ssh_config(m.force_tcp), (m.host.as_str(), m.ssh_port), handler),
     )
     .await
     .map_err(|_| "SSH 连接超时，请检查网络 / VPN".to_string())?;
@@ -123,7 +126,7 @@ async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, 
             .map_err(|e| e.to_string())?
             .flatten();
         tokio::time::timeout(
-            Duration::from_secs(15),
+            auth_timeout,
             session.authenticate_publickey(
                 &m.username,
                 PrivateKeyWithHashAlg::new(Arc::new(key), hash),
@@ -132,7 +135,7 @@ async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, 
         .await
     } else {
         tokio::time::timeout(
-            Duration::from_secs(15),
+            auth_timeout,
             session.authenticate_password(&m.username, password),
         )
         .await
@@ -627,7 +630,7 @@ async fn prepare(
     } else {
         report(app, &m.id, "preparing", "正在验证 VNC 服务…", None);
         let mut stream = tokio::time::timeout(
-            Duration::from_secs(8),
+            Duration::from_secs(if m.force_tcp { 20 } else { 8 }),
             TcpStream::connect((m.host.as_str(), m.vnc_port)),
         )
         .await
@@ -658,6 +661,14 @@ async fn prepare(
     }
     let mut command = tokio::process::Command::new(viewer);
     command.arg("-RemoteResize=0");
+    if m.force_tcp {
+        command.args([
+            "-AutoSelect=0",
+            "-PreferredEncoding=Tight",
+            "-CompressLevel=6",
+            "-QualityLevel=5",
+        ]);
+    }
     if let Some(f) = &password_file {
         command.arg("-PasswordFile").arg(&f.path);
     }

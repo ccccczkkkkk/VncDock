@@ -267,6 +267,18 @@ export function EditorModal({
             </>
           )}
 
+          <label className="check-panel">
+            <input
+              type="checkbox"
+              checked={!!m.forceTcp}
+              onChange={(e) => update("forceTcp", e.target.checked)}
+            />
+            <div>
+              <strong>{t("editor.forceTcpTitle")}</strong>
+              <small>{t("editor.forceTcpDesc")}</small>
+            </div>
+          </label>
+
           <div className="section-heading">{t("editor.credsSection")}</div>
           {m.mode === "ssh" && m.autoStart && (
             <Field label={t("editor.vncAuthLabel")}>

@@ -64,3 +64,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
   ./scripts/build.sh --dev     # 启动开发窗口
   ```
 - **三端自动构建**：推送 `v*` 标签会自动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 并行构建 Windows、macOS 与 Linux 产物。
+
+## 开源许可
+
+本项目采用 **GPL-2.0-or-later** 开源协议（与 TigerVNC、x11vnc 保持一致）。

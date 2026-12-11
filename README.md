@@ -64,3 +64,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
   ./scripts/build.sh --dev     # Dev window
   ```
 - **Multi-platform CI**: Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build Windows, macOS, and Linux artifacts automatically.
+
+## License
+
+Licensed under **GPL-2.0-or-later** (aligned with TigerVNC and x11vnc).

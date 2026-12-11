@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use crate::vnc;
 use flate2::{Compress, Compression, FlushCompress};
 use std::{sync::Arc, time::Duration};
