@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod connection;
 mod host;
+mod i18n;
 mod model;
 mod store;
 mod vnc;
@@ -30,15 +31,22 @@ fn machine(app: &tauri::AppHandle, id: &str) -> Result<Machine, String> {
         .machines
         .into_iter()
         .find(|m| m.id == id)
-        .ok_or("机器不存在".into())
+        .ok_or_else(|| i18n::t("machine_not_found").into())
 }
 fn active(phase: &str) -> bool {
     !["idle", "error"].contains(&phase)
 }
 #[tauri::command]
+fn set_language(language: String) {
+    i18n::set_lang(&language);
+}
+#[tauri::command]
 fn load_config(app: tauri::AppHandle, state: State<AppState>) -> Result<Config, String> {
     let _g = lock(&state.config_lock);
     let mut c = store::read(&app)?;
+    if !c.settings.language.is_empty() {
+        i18n::set_lang(&c.settings.language);
+    }
     let needs_viewer =
         c.settings.viewer_path.is_empty() || !std::path::Path::new(&c.settings.viewer_path).is_file();
     if needs_viewer {
@@ -75,7 +83,7 @@ fn save_machine(
         .get(&machine.id)
         .is_some_and(|s| active(&s.status.phase))
     {
-        return Err("请先断开这台机器，再修改配置".into());
+        return Err(i18n::t("disconnect_before_edit").into());
     }
     let mut c = store::read(&app)?;
     let mut old_host_key: Option<String> = None;
@@ -93,7 +101,7 @@ fn save_machine(
         *old = machine.clone();
     } else {
         if c.machines.len() >= 500 {
-            return Err("最多支持 500 台机器".into());
+            return Err(i18n::t("too_many_machines").into());
         }
         c.machines.push(machine.clone())
     }
@@ -148,7 +156,7 @@ fn delete_machine(
         .get(&id)
         .is_some_and(|s| active(&s.status.phase))
     {
-        return Err("请先断开连接".into());
+        return Err(i18n::t("disconnect_before_delete").into());
     }
     let mut c = store::read(&app)?;
     store::forget(&id)?;
@@ -165,8 +173,11 @@ fn save_settings(
     if !settings.viewer_path.is_empty() {
         store::validate_viewer(&settings.viewer_path)?
     }
-    if !matches!(settings.language.as_str(), "" | "zh" | "en") {
-        return Err("不支持的语言设置".into());
+    if !i18n::is_valid_setting_lang(&settings.language) {
+        return Err(i18n::t("invalid_language").into());
+    }
+    if !settings.language.is_empty() {
+        i18n::set_lang(&settings.language);
     }
     let _g = state.config_lock.lock().unwrap();
     let mut c = store::read(&app)?;
@@ -198,7 +209,7 @@ fn forget_credentials(id: String) -> Result<(), String> {
 #[tauri::command]
 fn forget_credential(id: String, kind: String) -> Result<(), String> {
     if kind != "ssh" && kind != "vnc" {
-        return Err("无效的凭据类型".into());
+        return Err(i18n::t("invalid_cred_kind").into());
     }
     store::forget_one(&id, &kind)
 }
@@ -239,7 +250,7 @@ fn trust_host(
     let m = c.machines.iter().find(|m| m.id == id).ok_or("机器不存在")?;
     let key = m.host_key();
     if state.probes.lock().unwrap().get(&key) != Some(&fingerprint) {
-        return Err("指纹确认已失效，请重新检查主机".into());
+        return Err(i18n::t("probe_expired").into());
     }
     c.known_hosts.insert(key, fingerprint);
     store::write(&app, &c)?;
@@ -267,7 +278,7 @@ fn connect_machine(
         .iter()
         .find(|m| m.id == id)
         .cloned()
-        .ok_or("机器不存在")?;
+        .ok_or_else(|| i18n::t("machine_not_found").to_string())?;
     m.validate()?;
     let mut viewer = if m.viewer_path.is_empty() {
         c.settings.viewer_path.clone()
@@ -282,7 +293,7 @@ fn connect_machine(
     store::validate_viewer(&viewer)?;
     let pin = c.known_hosts.get(&m.host_key()).cloned();
     if m.mode == "ssh" && pin.is_none() {
-        return Err("请先确认 SSH 主机指纹".into());
+        return Err(i18n::t("pin_required").into());
     }
     let mut ssh = zeroize::Zeroizing::new(credentials.ssh_password);
     let mut vnc = zeroize::Zeroizing::new(if m.uses_ephemeral_vnc() {
@@ -303,13 +314,13 @@ fn connect_machine(
         }
     }
     if m.mode == "ssh" && m.auth == "password" && ssh.is_empty() {
-        return Err("请输入 SSH 密码".into());
+        return Err(i18n::t("ssh_password_required").into());
     }
     let (stop, rx) = watch::channel(false);
     {
         let mut sessions = state.sessions.lock().unwrap();
         if sessions.get(&id).is_some_and(|s| active(&s.status.phase)) {
-            return Err("这台机器正在连接或已经打开".into());
+            return Err(i18n::t("machine_already_active").into());
         }
         sessions.insert(
             id.clone(),
@@ -317,7 +328,7 @@ fn connect_machine(
                 status: SessionStatus {
                     id: id.clone(),
                     phase: "connecting".into(),
-                    detail: "正在连接…".into(),
+                    detail: i18n::t("phase_connecting").into(),
                     local_port: None,
                     started_at: now(),
                 },
@@ -387,7 +398,7 @@ fn import_config(
         c.machines.push(m)
     }
     if c.machines.len() > 500 {
-        return Err("导入后机器数量超过 500".into());
+        return Err(i18n::t("import_too_many").into());
     }
     store::write(&app, &c)?;
     Ok(c)
@@ -516,12 +527,12 @@ async fn install_remote_vnc(
             .iter()
             .find(|m| m.id == id)
             .cloned()
-            .ok_or("机器不存在")?;
+            .ok_or_else(|| i18n::t("machine_not_found").to_string())?;
         let pin = c
             .known_hosts
             .get(&m.host_key())
             .cloned()
-            .ok_or("请先确认 SSH 主机指纹")?;
+            .ok_or_else(|| i18n::t("pin_required").to_string())?;
         (m, pin)
     };
     let mut pw = zeroize::Zeroizing::new(ssh_password.unwrap_or_default());
@@ -531,13 +542,13 @@ async fn install_remote_vnc(
         }
     }
     if pw.is_empty() {
-        return Err("请输入远端 SSH / sudo 密码".into());
+        return Err(i18n::t("remote_sudo_pw_required").into());
     }
     connection::report(
         &app,
         &id,
         "preparing",
-        &format!("正在远端安装 {tool}…"),
+        &i18n::tf("phase_installing_remote", &[("tool", &tool)]),
         None,
     );
     match connection::install_remote_vnc(&m, &pw, &pin, &tool).await {
@@ -564,6 +575,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            set_language,
             load_config,
             save_machine,
             delete_machine,

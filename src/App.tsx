@@ -15,7 +15,6 @@ import {
   Clock3,
   Download,
   Folder,
-  Languages,
   LayoutGrid,
   Link2,
   LoaderCircle,
@@ -108,24 +107,20 @@ export default function App() {
 
   useEffect(() => {
     applyLangToDocument(lang);
+    let active = true;
+    call("set_language", { language: lang })
+      .then(() => call<HostStatus>("get_host_status"))
+      .then((st) => {
+        if (active) setHostStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [lang]);
 
   function notify(s: string) {
     setToast(s);
-  }
-
-  async function toggleQuickLang() {
-    const next: Lang = lang === "zh" ? "en" : "zh";
-    setLang(next);
-    if (!config) return;
-    try {
-      const updated = await call<Config>("save_settings", {
-        settings: { ...config.settings, language: next },
-      });
-      setConfig(updated);
-    } catch {
-      // Already applied locally and saved to localStorage
-    }
   }
 
   useEffect(() => {
@@ -331,7 +326,7 @@ export default function App() {
   async function openPasteImport() {
     try {
       const clip = await navigator.clipboard.readText();
-      const parsed = parseMachineSnippet(clip);
+      const parsed = parseMachineSnippet(clip, lang);
       if (parsed) {
         setEditor({ ...parsed, group: group || parsed.group });
         notify(t("paste.parsedClipboard"));
@@ -346,7 +341,7 @@ export default function App() {
   }
 
   function submitPasteImport() {
-    const parsed = parseMachineSnippet(pasteText);
+    const parsed = parseMachineSnippet(pasteText, lang);
     if (!parsed) {
       setPasteError(t("paste.invalid"));
       return;
@@ -505,9 +500,7 @@ export default function App() {
               type="button"
               className="tiny"
               aria-label={t("nav.addMachine")}
-              onClick={() =>
-                setEditor({ ...newMachine(), group: t("app.defaultGroup") })
-              }
+              onClick={() => setEditor(newMachine(lang))}
             >
               <Plus size={14} />
             </button>
@@ -534,15 +527,6 @@ export default function App() {
           </div>
 
           <div className="sidebar-bottom">
-            <button
-              type="button"
-              className="nav-item"
-              title={t("nav.switchLangTitle")}
-              onClick={toggleQuickLang}
-            >
-              <Languages size={16} />
-              <span>{lang === "zh" ? "English" : "简体中文"}</span>
-            </button>
             <button
               type="button"
               className="nav-item"
@@ -627,7 +611,7 @@ export default function App() {
                     className="primary"
                     onClick={() =>
                       setEditor({
-                        ...newMachine(),
+                        ...newMachine(lang),
                         group: group || t("app.defaultGroup"),
                       })
                     }
@@ -692,12 +676,7 @@ export default function App() {
                     <button
                       type="button"
                       className="primary"
-                      onClick={() =>
-                        setEditor({
-                          ...newMachine(),
-                          group: t("app.defaultGroup"),
-                        })
-                      }
+                      onClick={() => setEditor(newMachine(lang))}
                     >
                       <Plus size={16} />
                       {t("machines.addFirst")}
@@ -738,7 +717,7 @@ export default function App() {
                           className="add-card"
                           onClick={() =>
                             setEditor({
-                              ...newMachine(),
+                              ...newMachine(lang),
                               group: group || t("app.defaultGroup"),
                             })
                           }

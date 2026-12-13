@@ -1,5 +1,5 @@
 import { ArrowRight, Clock3 } from "lucide-react";
-import { useI18n } from "../i18n";
+import { localeFor, useI18n } from "../i18n";
 import { Machine } from "../model";
 import { Log } from "./shared";
 
@@ -35,10 +35,9 @@ export function ActivityView({
         <div className="log-row" key={l.seq ?? `${l.id}-${l.time}-${idx}`}>
           <span className="log-dot" />
           <time>
-            {new Date(l.time).toLocaleTimeString(
-              lang === "zh" ? "zh-CN" : "en-US",
-              { hour12: false },
-            )}
+            {new Date(l.time).toLocaleTimeString(localeFor(lang), {
+              hour12: false,
+            })}
           </time>
           <strong>
             {machines.find((m) => m.id === l.id)?.name ||

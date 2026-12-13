@@ -1,4 +1,4 @@
-use crate::model::*;
+use crate::{i18n, model::*};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -72,7 +72,8 @@ pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     } else {
         app.path().app_config_dir().map_err(|e| e.to_string())?
     };
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建配置目录：{e}"))?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| i18n::tf("config_dir_err", &[("e", &e.to_string())]))?;
     Ok(dir.join("connections.json"))
 }
 pub fn read(app: &AppHandle) -> Result<Config, String> {
@@ -82,25 +83,27 @@ pub fn read(app: &AppHandle) -> Result<Config, String> {
         write(app, &c)?;
         return Ok(c);
     }
-    let text = fs::read_to_string(&p).map_err(|e| format!("无法读取配置：{e}"))?;
+    let text = fs::read_to_string(&p)
+        .map_err(|e| i18n::tf("config_read_err", &[("e", &e.to_string())]))?;
     parse(&text)
 }
 pub fn parse(text: &str) -> Result<Config, String> {
     if text.len() > 2_000_000 {
-        return Err("配置文件过大".into());
+        return Err(i18n::t("config_too_large").into());
     }
-    let c: Config = serde_json::from_str(text).map_err(|e| format!("配置文件格式错误：{e}"))?;
+    let c: Config = serde_json::from_str(text)
+        .map_err(|e| i18n::tf("config_parse_err", &[("e", &e.to_string())]))?;
     if c.version != 1 {
-        return Err("不支持的配置版本".into());
+        return Err(i18n::t("config_version_err").into());
     }
     if c.machines.len() > 500 {
-        return Err("最多支持 500 台机器".into());
+        return Err(i18n::t("too_many_machines").into());
     }
     let mut ids = std::collections::HashSet::new();
     for m in &c.machines {
         m.validate()?;
         if !ids.insert(&m.id) {
-            return Err("机器 ID 重复".into());
+            return Err(i18n::t("duplicate_machine_id").into());
         }
     }
     c.host.validate()?;
@@ -113,24 +116,25 @@ pub fn write(app: &AppHandle, c: &Config) -> Result<(), String> {
     use std::io::Write;
     f.write_all(&bytes).map_err(|e| e.to_string())?;
     f.as_file().sync_all().map_err(|e| e.to_string())?;
-    f.persist(&p).map_err(|e| format!("保存配置失败：{e}"))?;
+    f.persist(&p)
+        .map_err(|e| i18n::tf("config_save_err", &[("e", &e.to_string())]))?;
     Ok(())
 }
 pub fn credential(id: &str, kind: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new("local.vncdock.app", &format!("{id}:{kind}"))
-        .map_err(|e| format!("凭据库不可用：{e}"))
+        .map_err(|e| i18n::tf("keyring_unavailable", &[("e", &e.to_string())]))
 }
 pub fn password(id: &str, kind: &str) -> Result<Option<String>, String> {
     match credential(id, kind)?.get_password() {
         Ok(s) => Ok(Some(s)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("无法读取系统凭据：{e}")),
+        Err(e) => Err(i18n::tf("keyring_read_err", &[("e", &e.to_string())])),
     }
 }
 pub fn save_password(id: &str, kind: &str, s: &str) -> Result<(), String> {
     credential(id, kind)?
         .set_password(s)
-        .map_err(|e| format!("无法保存到系统凭据库：{e}"))
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))
 }
 pub fn forget_one(id: &str, kind: &str) -> Result<(), String> {
     match credential(id, kind)?.delete_credential() {
@@ -151,6 +155,36 @@ fn current_exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn scan_macos_tigervnc_apps(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut apps: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            name.starts_with("tigervnc viewer") && name.ends_with(".app")
+        })
+        .collect();
+    apps.sort();
+    apps.reverse();
+    for app in apps {
+        out.push(app.join("Contents").join("MacOS").join("TigerVNC Viewer"));
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn collect_macos_vendor_candidates(vendor_dir: &Path, out: &mut Vec<PathBuf>) {
+    scan_macos_tigervnc_apps(vendor_dir, out);
+    out.push(vendor_dir.join("vncviewer"));
+    out.push(vendor_dir.join("TigerVNC Viewer"));
+}
+
 fn discover_viewer_from(exe_dir: Option<&Path>) -> Option<String> {
     let mut paths: Vec<PathBuf> = Vec::new();
     if let Some(dir) = exe_dir {
@@ -161,16 +195,13 @@ fn discover_viewer_from(exe_dir: Option<&Path>) -> Option<String> {
         }
         #[cfg(target_os = "macos")]
         {
-            paths.push(dir.join("vendor").join("tigervnc").join("vncviewer"));
-            paths.push(dir.join("vendor").join("tigervnc").join("TigerVNC Viewer"));
-            paths.push(
-                dir.join("vendor")
-                    .join("tigervnc")
-                    .join("TigerVNC Viewer.app")
-                    .join("Contents")
-                    .join("MacOS")
-                    .join("TigerVNC Viewer"),
-            );
+            collect_macos_vendor_candidates(&dir.join("vendor").join("tigervnc"), &mut paths);
+            if let Some(parent) = dir.parent() {
+                collect_macos_vendor_candidates(
+                    &parent.join("Resources").join("vendor").join("tigervnc"),
+                    &mut paths,
+                );
+            }
             paths.push(dir.join("vncviewer"));
         }
         #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
@@ -206,12 +237,10 @@ fn discover_viewer_from(exe_dir: Option<&Path>) -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     {
-        paths.push(PathBuf::from(
-            "/Applications/TigerVNC Viewer 1.16.2.app/Contents/MacOS/TigerVNC Viewer",
-        ));
-        paths.push(PathBuf::from(
-            "/Applications/TigerVNC Viewer.app/Contents/MacOS/TigerVNC Viewer",
-        ));
+        scan_macos_tigervnc_apps(Path::new("/Applications"), &mut paths);
+        if let Some(home) = std::env::var_os("HOME") {
+            scan_macos_tigervnc_apps(&PathBuf::from(home).join("Applications"), &mut paths);
+        }
     }
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
         for name in ["vncviewer.exe", "vncviewer", "xtigervncviewer"] {
@@ -229,52 +258,57 @@ pub fn discover_viewer() -> Option<String> {
     discover_viewer_from(exe_dir.as_deref())
 }
 
+#[allow(dead_code)]
 fn discover_vnc_server_from(exe_dir: Option<&Path>) -> Option<String> {
-    let mut paths: Vec<PathBuf> = Vec::new();
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(dir) = exe_dir {
-            paths.push(dir.join("vendor").join("tigervnc").join("winvnc4.exe"));
-            paths.push(dir.join("vendor").join("tigervnc").join("tvnserver.exe"));
-            paths.push(dir.join("winvnc4.exe"));
-            paths.push(dir.join("tvnserver.exe"));
-        }
-        for base in [
-            std::env::var_os("ProgramFiles"),
-            std::env::var_os("ProgramFiles(x86)"),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let b = PathBuf::from(base);
-            paths.push(b.join("TigerVNC").join("winvnc4.exe"));
-            paths.push(b.join("TightVNC").join("tvnserver.exe"));
-        }
-        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-            for name in ["winvnc4.exe", "tvnserver.exe"] {
-                paths.push(dir.join(name));
-            }
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(dir) = exe_dir {
-            paths.push(dir.join("vendor").join("tigervnc").join("x0vncserver"));
-        }
-        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-            for name in ["x11vnc", "x0vncserver", "wayvnc", "grdctl", "krfb"] {
-                paths.push(dir.join(name));
-            }
-        }
-    }
     #[cfg(target_os = "macos")]
     {
         let _ = exe_dir;
+        None
     }
-    paths
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(dir) = exe_dir {
+                paths.push(dir.join("vendor").join("tigervnc").join("winvnc4.exe"));
+                paths.push(dir.join("vendor").join("tigervnc").join("tvnserver.exe"));
+                paths.push(dir.join("winvnc4.exe"));
+                paths.push(dir.join("tvnserver.exe"));
+            }
+            for base in [
+                std::env::var_os("ProgramFiles"),
+                std::env::var_os("ProgramFiles(x86)"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let b = PathBuf::from(base);
+                paths.push(b.join("TigerVNC").join("winvnc4.exe"));
+                paths.push(b.join("TightVNC").join("tvnserver.exe"));
+            }
+            for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+                for name in ["winvnc4.exe", "tvnserver.exe"] {
+                    paths.push(dir.join(name));
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(dir) = exe_dir {
+                paths.push(dir.join("vendor").join("tigervnc").join("x0vncserver"));
+            }
+            for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+                for name in ["x11vnc", "x0vncserver", "wayvnc", "grdctl", "krfb"] {
+                    paths.push(dir.join(name));
+                }
+            }
+        }
+        paths
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+    }
 }
 
 #[allow(dead_code)]
@@ -296,14 +330,14 @@ pub fn find_in_path(name: &str) -> Option<String> {
 
 pub fn validate_viewer(path: &str) -> Result<(), String> {
     if !Path::new(path).is_file() {
-        return Err("找不到 TigerVNC Viewer，请在设置中选择程序文件".into());
+        return Err(i18n::t("viewer_not_found").into());
     }
     Ok(())
 }
 
 pub fn validate_server_path(path: &str) -> Result<(), String> {
     if !Path::new(path).is_file() {
-        return Err("找不到指定的 VNC 服务端程序，请检查路径".into());
+        return Err(i18n::t("server_not_found").into());
     }
     Ok(())
 }
@@ -360,6 +394,31 @@ mod tests {
         let payload_v2 = b"mock-vncviewer-binary-v2-updated";
         let path3 = extract_embedded_to(dir.path(), "vncviewer.exe", payload_v2).unwrap();
         assert_eq!(fs::read(&path3).unwrap(), payload_v2);
+    }
+    #[test]
+    fn macos_glob_discovers_versioned_tigervnc_app_bundles() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_bin = dir
+            .path()
+            .join("TigerVNC Viewer 1.15.0.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("TigerVNC Viewer");
+        let new_bin = dir
+            .path()
+            .join("TigerVNC Viewer 1.17.1.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("TigerVNC Viewer");
+        fs::create_dir_all(old_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(new_bin.parent().unwrap()).unwrap();
+        fs::write(&old_bin, b"old").unwrap();
+        fs::write(&new_bin, b"new").unwrap();
+
+        let mut candidates = Vec::new();
+        collect_macos_vendor_candidates(dir.path(), &mut candidates);
+        let found = candidates.into_iter().find(|p| p.is_file()).unwrap();
+        assert_eq!(found, new_bin);
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::i18n;
 use des::{
     cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit},
     Des,
@@ -19,7 +20,7 @@ pub fn random_password() -> Zeroizing<String> {
 
 pub fn encode_password(s: &str) -> Result<[u8; 8], String> {
     if !s.is_ascii() || s.len() > 8 || s.is_empty() {
-        return Err("自动填写 VNC 密码支持 1–8 位 ASCII 字符；也可留空，在 Viewer 中输入".into());
+        return Err(i18n::t("vnc_pw_format").into());
     }
     let mut bytes = Zeroizing::new([0u8; 8]);
     bytes[..s.len()].copy_from_slice(s.as_bytes());
@@ -100,17 +101,17 @@ pub async fn check_banner<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Re
         stream.read_exact(&mut banner),
     )
     .await
-    .map_err(|_| "VNC 端口没有响应，请检查远端服务".to_string())?
-    .map_err(|e| format!("读取 VNC 响应失败：{e}"))?;
+    .map_err(|_| i18n::t("vnc_no_response").to_string())?
+    .map_err(|e| i18n::tf("vnc_read_err", &[("e", &e.to_string())]))?;
     if !banner.starts_with(b"RFB ") || banner[11] != b'\n' {
-        return Err("目标端口不是 VNC 服务".into());
+        return Err(i18n::t("vnc_not_rfb").into());
     }
     Ok(())
 }
 
 pub fn encrypt_vnc_challenge(secret: &str, challenge: &[u8; 16]) -> Result<[u8; 16], String> {
     if !secret.is_ascii() || secret.len() > 8 || secret.is_empty() {
-        return Err("VNC 密码支持 1–8 位 ASCII 字符".into());
+        return Err(i18n::t("vnc_pw_format_short").into());
     }
     let mut key = Zeroizing::new([0u8; 8]);
     key[..secret.len()].copy_from_slice(secret.as_bytes());
@@ -138,10 +139,10 @@ pub async fn verify_auth<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin
     let mut banner = [0u8; 12];
     tokio::time::timeout(io_timeout, stream.read_exact(&mut banner))
         .await
-        .map_err(|_| "VNC 端口没有响应，请检查远端服务".to_string())?
-        .map_err(|e| format!("读取 VNC 响应失败：{e}"))?;
+        .map_err(|_| i18n::t("vnc_no_response").to_string())?
+        .map_err(|e| i18n::tf("vnc_read_err", &[("e", &e.to_string())]))?;
     if !banner.starts_with(b"RFB ") || banner[11] != b'\n' {
-        return Err("目标端口不是 VNC 服务".into());
+        return Err(i18n::t("vnc_not_rfb").into());
     }
 
     if secret.is_empty() {
@@ -162,34 +163,34 @@ pub async fn verify_auth<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin
 
     tokio::time::timeout(io_timeout, stream.write_all(client_ver))
         .await
-        .map_err(|_| "VNC 握手超时".to_string())?
-        .map_err(|e| format!("VNC 握手失败：{e}"))?;
+        .map_err(|_| i18n::t("vnc_handshake_timeout").to_string())?
+        .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
 
     let sec_type: u32 = if proto >= 7 {
         let mut count = [0u8; 1];
         tokio::time::timeout(io_timeout, stream.read_exact(&mut count))
             .await
-            .map_err(|_| "VNC 认证握手超时".to_string())?
-            .map_err(|e| format!("读取 VNC 安全类型失败：{e}"))?;
+            .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+            .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
         if count[0] == 0 {
-            return Err("VNC 服务器拒绝连接".into());
+            return Err(i18n::t("vnc_auth_rejected").into());
         }
         let mut types = vec![0u8; count[0] as usize];
         tokio::time::timeout(io_timeout, stream.read_exact(&mut types))
             .await
-            .map_err(|_| "VNC 认证握手超时".to_string())?
-            .map_err(|e| format!("读取 VNC 安全类型失败：{e}"))?;
+            .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+            .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
         if types.contains(&2) {
             tokio::time::timeout(io_timeout, stream.write_all(&[2u8]))
                 .await
-                .map_err(|_| "VNC 认证握手超时".to_string())?
-                .map_err(|e| format!("发送 VNC 认证类型失败：{e}"))?;
+                .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+                .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
             2
         } else if types.contains(&1) {
             tokio::time::timeout(io_timeout, stream.write_all(&[1u8]))
                 .await
-                .map_err(|_| "VNC 认证握手超时".to_string())?
-                .map_err(|e| format!("发送 VNC 认证类型失败：{e}"))?;
+                .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+                .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
             1
         } else {
             return Ok(());
@@ -198,22 +199,22 @@ pub async fn verify_auth<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin
         let mut buf = [0u8; 4];
         tokio::time::timeout(io_timeout, stream.read_exact(&mut buf))
             .await
-            .map_err(|_| "VNC 认证握手超时".to_string())?
-            .map_err(|e| format!("读取 VNC 安全类型失败：{e}"))?;
+            .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+            .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
         u32::from_be_bytes(buf)
     };
 
     match sec_type {
-        0 => Err("VNC 服务器拒绝连接".into()),
+        0 => Err(i18n::t("vnc_auth_rejected").into()),
         1 => {
             if proto >= 8 {
                 let mut res = [0u8; 4];
                 tokio::time::timeout(io_timeout, stream.read_exact(&mut res))
                     .await
-                    .map_err(|_| "VNC 认证超时".to_string())?
-                    .map_err(|e| format!("读取 VNC 认证结果失败：{e}"))?;
+                    .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+                    .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
                 if u32::from_be_bytes(res) != 0 {
-                    return Err("VNC 认证失败".into());
+                    return Err(i18n::t("vnc_auth_failed").into());
                 }
             }
             Ok(())
@@ -222,20 +223,20 @@ pub async fn verify_auth<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin
             let mut challenge = [0u8; 16];
             tokio::time::timeout(io_timeout, stream.read_exact(&mut challenge))
                 .await
-                .map_err(|_| "VNC 认证挑战超时".to_string())?
-                .map_err(|e| format!("读取 VNC 认证挑战失败：{e}"))?;
+                .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+                .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
             let response = encrypt_vnc_challenge(secret, &challenge)?;
             tokio::time::timeout(io_timeout, stream.write_all(&response))
                 .await
-                .map_err(|_| "发送 VNC 密码响应超时".to_string())?
-                .map_err(|e| format!("发送 VNC 密码响应失败：{e}"))?;
+                .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+                .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
             let mut res = [0u8; 4];
             tokio::time::timeout(io_timeout, stream.read_exact(&mut res))
                 .await
-                .map_err(|_| "等待 VNC 密码校验结果超时".to_string())?
-                .map_err(|e| format!("读取 VNC 密码校验结果失败：{e}"))?;
+                .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
+                .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
             if u32::from_be_bytes(res) != 0 {
-                return Err("VNC 密码错误，请检查配置后重试".into());
+                return Err(i18n::t("vnc_wrong_password").into());
             }
             Ok(())
         }

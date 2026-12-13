@@ -1,4 +1,4 @@
-use crate::{model::*, store, vnc, AppState};
+use crate::{i18n, model::*, store, vnc, AppState};
 use russh::{
     client,
     keys::{
@@ -57,13 +57,13 @@ pub async fn probe(m: &Machine) -> Result<String, String> {
         client::connect(ssh_config(m.force_tcp), (m.host.as_str(), m.ssh_port), handler),
     )
     .await
-    .map_err(|_| "连接 SSH 超时，请确认网络和 VPN".to_string())?
-    .map_err(|e| format!("SSH 握手失败：{e}"))?;
+    .map_err(|_| i18n::t("ssh_timeout").to_string())?
+    .map_err(|e| i18n::tf("ssh_handshake_err", &[("e", &e.to_string())]))?;
     let key = observed
         .lock()
         .unwrap()
         .clone()
-        .ok_or("服务器没有提供主机密钥")?;
+        .ok_or_else(|| i18n::t("ssh_no_host_key").to_string())?;
     let _ = handle
         .disconnect(Disconnect::ByApplication, "Host key check", "en")
         .await;
@@ -108,18 +108,23 @@ async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, 
         client::connect(ssh_config(m.force_tcp), (m.host.as_str(), m.ssh_port), handler),
     )
     .await
-    .map_err(|_| "SSH 连接超时，请检查网络 / VPN".to_string())?;
-    let mut session=result.map_err(|e|{if let Some(actual)=observed.lock().unwrap().as_ref(){if actual!=pin{return format!("SSH 主机指纹已改变，已阻止认证。当前指纹：{actual}。请核实服务器身份后，在编辑面板重置信任。")}}format!("SSH 连接失败：{e}")})?;
+    .map_err(|_| i18n::t("ssh_timeout").to_string())?;
+    let mut session = result.map_err(|e| {
+        if let Some(actual) = observed.lock().unwrap().as_ref() {
+            if actual != pin {
+                return i18n::tf("ssh_host_key_changed", &[("actual", actual)]);
+            }
+        }
+        i18n::tf("ssh_connect_err", &[("e", &e.to_string())])
+    })?;
     let auth = if m.auth == "key" {
-        let key = russh::keys::load_secret_key(
-            &m.key_path,
-            if password.is_empty() {
-                None
-            } else {
-                Some(password)
-            },
-        )
-        .map_err(|_| "无法读取私钥，请检查文件格式或私钥口令".to_string())?;
+        let key = if password.is_empty() {
+            russh::keys::load_secret_key(&m.key_path, None)
+        } else {
+            russh::keys::load_secret_key(&m.key_path, Some(password))
+                .or_else(|_| russh::keys::load_secret_key(&m.key_path, None))
+        }
+        .map_err(|_| i18n::t("ssh_key_load_err").to_string())?;
         let hash = session
             .best_supported_rsa_hash()
             .await
@@ -141,13 +146,11 @@ async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, 
         .await
     };
     if !auth
-        .map_err(|_| "SSH 认证超时".to_string())?
-        .map_err(|e| format!("SSH 认证失败：{e}"))?
+        .map_err(|_| i18n::t("ssh_auth_timeout").to_string())?
+        .map_err(|e| i18n::tf("ssh_auth_err", &[("e", &e.to_string())]))?
         .success()
     {
-        return Err(
-            "SSH 认证失败，请检查用户名和密码 / 私钥。本版暂不支持交互式多因素认证。".into(),
-        );
+        return Err(i18n::t("ssh_auth_failed").into());
     }
     Ok(session)
 }
@@ -156,7 +159,7 @@ pub fn validate_install_tool(tool: &str) -> Result<&'static str, String> {
         "x11vnc" => Ok("x11vnc"),
         "wayvnc" => Ok("wayvnc"),
         "krfb" => Ok("krfb"),
-        _ => Err(format!("不支持自动安装的组件：{tool}")),
+        _ => Err(i18n::tf("install_unsupported_tool", &[("tool", tool)])),
     }
 }
 
@@ -243,7 +246,7 @@ async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
         command,
         None,
         Duration::from_secs(20),
-        "启动远端桌面共享失败",
+        i18n::t("remote_start_err"),
     )
     .await
     .map(|_| ())
@@ -257,24 +260,25 @@ pub async fn install_remote_vnc(
 ) -> Result<String, String> {
     let pkg = validate_install_tool(tool)?;
     if ssh_password.is_empty() {
-        return Err("请输入远端 SSH / sudo 密码以执行自动安装".into());
+        return Err(i18n::t("install_need_sudo_pw").into());
     }
     let ssh = ssh_login(m, ssh_password, pin).await?;
     let cmd = build_install_script(pkg)?;
     let stdin = Zeroizing::new(format!("{ssh_password}\n{ssh_password}\n"));
+    let err_prefix = i18n::tf("remote_install_err", &[("tool", pkg)]);
     let res = exec_remote_with_stdin(
         &ssh,
         cmd,
         Some(stdin.as_bytes()),
         Duration::from_secs(180),
-        &format!("远端安装 {pkg} 失败"),
+        &err_prefix,
     )
     .await;
     let _ = ssh
         .disconnect(Disconnect::ByApplication, "Install finished", "en")
         .await;
     res?;
-    Ok(format!("已在远端成功安装 {pkg}"))
+    Ok(i18n::tf("install_remote_ok", &[("tool", pkg)]))
 }
 
 fn startup_script(m: &Machine, ephemeral: Option<(&str, [u8; 8])>) -> String {
@@ -393,14 +397,15 @@ enum ProbeError {
     Auth(String),
 }
 
+#[cfg(test)]
 async fn probe_vnc(ssh: &SshHandle, m: &Machine) -> Result<(), String> {
     let ch = tokio::time::timeout(
         Duration::from_secs(6),
         ssh.channel_open_direct_tcpip(&m.vnc_host, m.vnc_port as u32, "127.0.0.1", 0),
     )
     .await
-    .map_err(|_| "VNC 端口连接超时".to_string())?
-    .map_err(|_| "无法连接远端 VNC 端口".to_string())?;
+    .map_err(|_| i18n::t("vnc_port_timeout").to_string())?
+    .map_err(|_| i18n::t("vnc_port_unreachable").to_string())?;
     let mut stream = ch.into_stream();
     vnc::check_banner(&mut stream).await
 }
@@ -411,8 +416,8 @@ async fn probe_vnc_auth(ssh: &SshHandle, m: &Machine, secret: &str) -> Result<()
         ssh.channel_open_direct_tcpip(&m.vnc_host, m.vnc_port as u32, "127.0.0.1", 0),
     )
     .await
-    .map_err(|_| ProbeError::Unreachable("VNC 端口连接超时".to_string()))?
-    .map_err(|_| ProbeError::Unreachable("无法连接远端 VNC 端口".to_string()))?;
+    .map_err(|_| ProbeError::Unreachable(i18n::t("vnc_port_timeout").to_string()))?
+    .map_err(|_| ProbeError::Unreachable(i18n::t("vnc_port_unreachable").to_string()))?;
     let mut stream = ch.into_stream();
     vnc::verify_auth(&mut stream, secret)
         .await
@@ -436,7 +441,7 @@ pub async fn run(
     let setup = prepare(&app, &m, &viewer, pin, secrets);
     let prepared = tokio::select! {result=setup=>Some(result),_ = stop.changed()=>None};
     let Some(result) = prepared else {
-        report(&app, &m.id, "idle", "已取消连接", None);
+        report(&app, &m.id, "idle", i18n::t("session_cancelled"), None);
         return;
     };
     let (mut child, ssh, listener, _password_file, managed_vnc_port) = match result {
@@ -450,15 +455,15 @@ pub async fn run(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let end = loop {
         tokio::select! {
-            _=stop.changed()=>break ("idle","已断开；远端桌面继续运行".to_string()),
+            _=stop.changed()=>break ("idle", i18n::t("session_disconnected").to_string()),
             exit=child.wait()=>{
                 break match exit{
-                    Ok(s) if s.success()=>("idle","Viewer 已关闭，隧道已释放".into()),
-                    Ok(s)=>("error",format!("Viewer 已退出（{s}）。请检查 VNC 密码或 Viewer 提示。")),
-                    Err(e)=>("error",format!("Viewer 进程异常：{e}"))
+                    Ok(s) if s.success()=>("idle", i18n::t("viewer_closed").into()),
+                    Ok(s)=>("error", i18n::tf("viewer_exited", &[("status", &s.to_string())])),
+                    Err(e)=>("error", i18n::tf("viewer_proc_err", &[("e", &e.to_string())]))
                 }
             },
-            _=tick.tick()=>{if ssh.as_ref().is_some_and(|s|s.is_closed()){break ("error","SSH 连接已中断，请检查网络后重新连接".into())}},
+            _=tick.tick()=>{if ssh.as_ref().is_some_and(|s|s.is_closed()){break ("error", i18n::t("ssh_dropped").into())}},
             accepted=async{match &listener{Some(l)=>l.accept().await,None=>std::future::pending().await}}=>{
                 match accepted{
                     Ok((mut socket,addr))=>{
@@ -480,7 +485,7 @@ pub async fn run(
                             }
                         });
                     },
-                    Err(e)=>break ("error",format!("本地隧道异常：{e}"))
+                    Err(e)=>break ("error", i18n::tf("tunnel_err", &[("e", &e.to_string())]))
                 }
             },
             _=workers.join_next(),if !workers.is_empty()=>{}
@@ -519,11 +524,18 @@ async fn prepare(
     let mut ephemeral_vnc: Option<Zeroizing<String>> = None;
     let mut managed_vnc_port: Option<u16> = None;
     let (ssh, listener, address, local_port) = if m.mode == "ssh" {
-        report(app, &m.id, "authenticating", "正在验证 SSH 身份…", None);
+        report(
+            app,
+            &m.id,
+            "authenticating",
+            i18n::t("phase_authenticating"),
+            None,
+        );
         let ssh = ssh_login(
             m,
             &secrets.ssh,
-            pin.as_deref().ok_or("请先确认 SSH 主机指纹")?,
+            pin.as_deref()
+                .ok_or_else(|| i18n::t("pin_required").to_string())?,
         )
         .await?;
         if secrets.remember && !secrets.ssh.is_empty() {
@@ -533,18 +545,18 @@ async fn prepare(
             app,
             &m.id,
             "preparing",
-            "SSH 已登录，正在检查远端桌面…",
+            i18n::t("phase_checking_desktop"),
             None,
         );
         if use_ephemeral {
             if m.vnc_host != "127.0.0.1" && m.vnc_host != "localhost" {
-                return Err("自动启动仅支持 SSH 机器本身的 VNC 服务".into());
+                return Err(i18n::t("autostart_local_only").into());
             }
             report(
                 app,
                 &m.id,
                 "preparing",
-                "正在启动临时桌面共享…",
+                i18n::t("phase_starting_ephemeral"),
                 None,
             );
             let rp = vnc::random_password();
@@ -561,18 +573,20 @@ async fn prepare(
                     }
                     Err(ProbeError::Unreachable(e)) => last_err = Some(e),
                     Err(ProbeError::Auth(_)) => {
-                        return Err(format!(
-                            "端口 {} 已被其他 VNC 服务占用，请切换为固定密码模式或更改端口",
-                            m.vnc_port
+                        return Err(i18n::tf(
+                            "port_occupied",
+                            &[("port", &m.vnc_port.to_string())],
                         ));
                     }
                 }
             }
             if !ok {
-                return Err(format!(
-                    "x11vnc 启动后仍未就绪（{}）；请检查图形会话及 journalctl --user -u vncdock-vnc-{}",
-                    last_err.unwrap_or_default(),
-                    m.vnc_port
+                return Err(i18n::tf(
+                    "vnc_not_ready",
+                    &[
+                        ("detail", &last_err.unwrap_or_default()),
+                        ("port", &m.vnc_port.to_string()),
+                    ],
                 ));
             }
             ephemeral_vnc = Some(rp);
@@ -583,16 +597,19 @@ async fn prepare(
                 Err(ProbeError::Auth(e)) => return Err(e),
                 Err(ProbeError::Unreachable(first)) => {
                     if !m.auto_start {
-                        return Err(format!("{first}；请启动 VNC 服务，或启用自动启动 x11vnc"));
+                        return Err(i18n::tf(
+                            "start_or_enable_autostart",
+                            &[("detail", &first)],
+                        ));
                     }
                     if m.vnc_host != "127.0.0.1" && m.vnc_host != "localhost" {
-                        return Err("自动启动仅支持 SSH 机器本身的 VNC 服务".into());
+                        return Err(i18n::t("autostart_local_only").into());
                     }
                     report(
                         app,
                         &m.id,
                         "preparing",
-                        "正在后台启动现有 X11 桌面共享…",
+                        i18n::t("phase_starting_x11"),
                         None,
                     );
                     exec_remote(&ssh, startup_script(m, None)).await?;
@@ -609,9 +626,9 @@ async fn prepare(
                         }
                     }
                     if !ok {
-                        return Err(format!(
-                            "x11vnc 启动后仍未就绪；请检查图形会话及 journalctl --user -u vncdock-vnc-{}",
-                            m.vnc_port
+                        return Err(i18n::tf(
+                            "vnc_not_ready",
+                            &[("detail", ""), ("port", &m.vnc_port.to_string())],
                         ));
                     }
                 }
@@ -628,14 +645,14 @@ async fn prepare(
             Some(port),
         )
     } else {
-        report(app, &m.id, "preparing", "正在验证 VNC 服务…", None);
+        report(app, &m.id, "preparing", i18n::t("phase_checking_vnc"), None);
         let mut stream = tokio::time::timeout(
             Duration::from_secs(if m.force_tcp { 20 } else { 8 }),
             TcpStream::connect((m.host.as_str(), m.vnc_port)),
         )
         .await
-        .map_err(|_| "VNC 连接超时".to_string())?
-        .map_err(|e| format!("无法连接 VNC：{e}"))?;
+        .map_err(|_| i18n::t("vnc_direct_timeout").to_string())?
+        .map_err(|e| i18n::tf("vnc_direct_err", &[("e", &e.to_string())]))?;
         vnc::verify_auth(&mut stream, &secrets.vnc).await?;
         (
             None,
@@ -680,15 +697,15 @@ async fn prepare(
         .stderr(std::process::Stdio::null());
     let child = command
         .spawn()
-        .map_err(|e| format!("无法启动 TigerVNC：{e}"))?;
+        .map_err(|e| i18n::tf("viewer_spawn_err", &[("e", &e.to_string())]))?;
     report(
         app,
         &m.id,
         "viewer_running",
         if password_file.is_some() {
-            "隧道就绪 · TigerVNC 已打开"
+            i18n::t("phase_viewer_ready")
         } else {
-            "TigerVNC 已打开 · 请在 Viewer 中完成认证"
+            i18n::t("phase_viewer_manual_auth")
         },
         local_port,
     );

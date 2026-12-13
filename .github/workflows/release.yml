@@ -66,6 +66,65 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Fetch TigerVNC Viewer for embedding (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $viewerPath = $null
+
+          # 1. Try Chocolatey (preinstalled on windows-latest)
+          try {
+            choco install tigervnc-viewer -y --no-progress
+            $candidates = @(
+              "$env:ProgramFiles\TigerVNC\vncviewer.exe",
+              "${env:ProgramFiles(x86)}\TigerVNC\vncviewer.exe"
+            )
+            $chocoLib = "C:\ProgramData\chocolatey\lib\tigervnc-viewer"
+            if (Test-Path -LiteralPath $chocoLib -PathType Container) {
+              $libMatches = Get-ChildItem -LiteralPath $chocoLib -Recurse -File -Filter 'vncviewer*.exe' | Sort-Object Length -Descending
+              foreach ($m in $libMatches) { $candidates += $m.FullName }
+            }
+            foreach ($c in $candidates) {
+              if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c -PathType Leaf)) {
+                $len = (Get-Item -LiteralPath $c).Length
+                if ($len -gt 500000) {
+                  $viewerPath = $c
+                  break
+                }
+              }
+            }
+          } catch {
+            Write-Warning "Chocolatey tigervnc-viewer install failed: $_"
+          }
+
+          # 2. Fallback: download standalone vncviewer64-*.exe from TigerVNC GitHub releases
+          if (-not $viewerPath) {
+            try {
+              $headers = @{ 'User-Agent' = 'VncDock-CI' }
+              $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/TigerVNC/tigervnc/releases/latest' -Headers $headers -TimeoutSec 20
+              $asset = $release.assets | Where-Object { $_.name -match '^vncviewer64-.*\.exe$' } | Select-Object -First 1
+              if ($asset) {
+                $dlDir = Join-Path $env:RUNNER_TEMP 'tigervnc'
+                New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+                $dlFile = Join-Path $dlDir 'vncviewer.exe'
+                Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dlFile -Headers $headers -TimeoutSec 60
+                if ((Test-Path -LiteralPath $dlFile -PathType Leaf) -and ((Get-Item -LiteralPath $dlFile).Length -gt 500000)) {
+                  $viewerPath = $dlFile
+                }
+              }
+            } catch {
+              Write-Warning "GitHub Releases fallback for TigerVNC Viewer failed: $_"
+            }
+          }
+
+          if ($viewerPath) {
+            $sizeMB = [math]::Round(((Get-Item -LiteralPath $viewerPath).Length / 1MB), 2)
+            Write-Host "Embedding TigerVNC Viewer ($sizeMB MB): $viewerPath"
+            "VNCDOCK_EMBED_VIEWER=$viewerPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Warning "Could not fetch TigerVNC Viewer; VncDock-windows-x64.exe will be built without an embedded viewer."
+          }
+
       - name: Build VncDock release binary
         run: npm run tauri build -- --no-bundle
 
@@ -79,14 +138,38 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
           Set-Content -LiteralPath "release-artifacts/SHA256SUMS-windows-x64.txt" -Value "$hash  VncDock-windows-x64.exe" -Encoding ASCII
 
+      - name: Install TigerVNC Viewer for bundling (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! brew install --cask tigervnc-viewer; then
+            echo "::warning::Failed to install tigervnc-viewer via Homebrew; macOS archive will be packaged without bundled TigerVNC Viewer."
+          fi
+
       - name: Package macOS artifact
         if: runner.os == 'macOS'
         run: |
           mkdir -p release-artifacts
           cp src-tauri/target/release/vncdock release-artifacts/VncDock
           chmod +x release-artifacts/VncDock
-          tar -czf release-artifacts/VncDock-macos.tar.gz -C release-artifacts VncDock
-          rm -f release-artifacts/VncDock
+
+          shopt -s nullglob
+          tigervnc_apps=(/Applications/TigerVNC\ Viewer*.app)
+          shopt -u nullglob
+
+          archive_items=(VncDock)
+          if [ "${#tigervnc_apps[@]}" -gt 0 ]; then
+            app_src="${tigervnc_apps[0]}"
+            app_name="$(basename "$app_src")"
+            mkdir -p release-artifacts/vendor/tigervnc
+            ditto "$app_src" "release-artifacts/vendor/tigervnc/$app_name"
+            archive_items+=(vendor)
+            echo "Bundled macOS TigerVNC Viewer: $app_name"
+          else
+            echo "::warning::No /Applications/TigerVNC Viewer*.app found; packaging VncDock without bundled viewer."
+          fi
+
+          tar -czf release-artifacts/VncDock-macos.tar.gz -C release-artifacts "${archive_items[@]}"
+          rm -rf release-artifacts/VncDock release-artifacts/vendor
           (cd release-artifacts && shasum -a 256 VncDock-macos.tar.gz > SHA256SUMS-macos.txt)
 
       - name: Package Linux artifact

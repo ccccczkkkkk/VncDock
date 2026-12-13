@@ -87,12 +87,41 @@ if [ -d "$VENDOR_SRC" ]; then
     mkdir -p "$VENDOR_DEST"
     if [ -d "$item" ]; then
       rm -rf "$VENDOR_DEST/$base"
-      cp -R "$item" "$VENDOR_DEST/"
+      if command -v ditto >/dev/null 2>&1; then
+        ditto "$item" "$VENDOR_DEST/$base"
+      else
+        cp -R "$item" "$VENDOR_DEST/"
+      fi
     elif [ -f "$item" ]; then
       cp -p "$item" "$VENDOR_DEST/$base"
     fi
     BUNDLED_COUNT=$((BUNDLED_COUNT + 1))
   done
+fi
+
+# On macOS, fall back to bundling /Applications/TigerVNC Viewer*.app (or ~/Applications)
+if [ "$(uname -s)" = "Darwin" ]; then
+  shopt -s nullglob
+  existing_mac_apps=("$VENDOR_DEST"/TigerVNC\ Viewer*.app)
+  shopt -u nullglob
+  if [ "${#existing_mac_apps[@]}" -eq 0 ]; then
+    shopt -s nullglob
+    mac_candidates=(/Applications/TigerVNC\ Viewer*.app "$HOME"/Applications/TigerVNC\ Viewer*.app)
+    shopt -u nullglob
+    if [ "${#mac_candidates[@]}" -gt 0 ]; then
+      app_src="${mac_candidates[0]}"
+      app_name="$(basename "$app_src")"
+      mkdir -p "$VENDOR_DEST"
+      rm -rf "$VENDOR_DEST/$app_name"
+      if command -v ditto >/dev/null 2>&1; then
+        ditto "$app_src" "$VENDOR_DEST/$app_name"
+      else
+        cp -R "$app_src" "$VENDOR_DEST/"
+      fi
+      BUNDLED_COUNT=$((BUNDLED_COUNT + 1))
+      echo "Bundled macOS TigerVNC Viewer from: $app_src"
+    fi
+  fi
 fi
 
 # Generate SHA256SUMS.txt for archived regular files

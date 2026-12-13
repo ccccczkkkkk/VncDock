@@ -1,3 +1,4 @@
+use crate::i18n;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -40,10 +41,10 @@ impl Machine {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
-            return Err("无效的机器 ID".into());
+            return Err(i18n::t("invalid_machine_id").into());
         }
         if self.name.trim().is_empty() || self.name.len() > 200 {
-            return Err("请填写机器名称（最多 200 字节）".into());
+            return Err(i18n::t("invalid_machine_name").into());
         }
         if self.host.is_empty()
             || self.host.len() > 253
@@ -52,25 +53,25 @@ impl Machine {
                 .chars()
                 .any(|c| c.is_whitespace() || c == '/' || c == '\0')
         {
-            return Err("无效的主机地址".into());
+            return Err(i18n::t("invalid_host").into());
         }
         if self.ssh_port == 0 || self.vnc_port == 0 {
-            return Err("端口不能为 0".into());
+            return Err(i18n::t("port_zero").into());
         }
         if self.mode != "ssh" && self.mode != "direct" {
-            return Err("不支持的连接方式".into());
+            return Err(i18n::t("unsupported_mode").into());
         }
         if self.mode == "ssh" && (self.username.trim().is_empty() || self.vnc_host.is_empty()) {
-            return Err("SSH 用户名和 VNC 地址不能为空".into());
+            return Err(i18n::t("ssh_user_vnc_required").into());
         }
         if self.auth != "password" && self.auth != "key" {
-            return Err("不支持的认证方式".into());
+            return Err(i18n::t("unsupported_auth").into());
         }
         if self.vnc_auth != "auto" && self.vnc_auth != "password" {
-            return Err("不支持的 VNC 认证方式".into());
+            return Err(i18n::t("unsupported_vnc_auth").into());
         }
         if self.auth == "key" && self.mode == "ssh" && self.key_path.is_empty() {
-            return Err("请选择私钥文件".into());
+            return Err(i18n::t("key_path_required").into());
         }
         if self.mode == "ssh"
             && self.auto_start
@@ -80,7 +81,7 @@ impl Machine {
                     .chars()
                     .all(|c| c.is_ascii_digit() || c == '.'))
         {
-            return Err("显示号格式应为 :0".into());
+            return Err(i18n::t("invalid_display").into());
         }
         for s in [
             &self.group,
@@ -93,7 +94,7 @@ impl Machine {
             &self.note,
         ] {
             if s.len() > 4096 || s.contains('\0') {
-                return Err("配置字段过长或含有无效字符".into());
+                return Err(i18n::t("field_too_long").into());
             }
         }
         Ok(())
@@ -137,10 +138,10 @@ impl Default for HostConfig {
 impl HostConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.port == 0 {
-            return Err("被控端口不能为 0".into());
+            return Err(i18n::t("host_port_zero").into());
         }
         if self.server_path.len() > 4096 || self.server_path.contains('\0') {
-            return Err("VNC 服务端路径过长或含有无效字符".into());
+            return Err(i18n::t("server_path_invalid").into());
         }
         Ok(())
     }

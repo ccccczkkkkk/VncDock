@@ -84,6 +84,9 @@ export async function call<T>(
     demo.settings = args.settings as Config["settings"];
     return structuredClone(demo) as T;
   }
+  if (command === "set_language") {
+    return undefined as T;
+  }
   if (command === "get_host_status") {
     return structuredClone({
       ...demoHostStatus,

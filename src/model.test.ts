@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { resolveLang, translate } from "./i18n";
+import {
+  SUPPORTED_LANGS,
+  dictionaries,
+  resolveLang,
+  translate,
+} from "./i18n";
 import {
   buildHostShareSnippet,
   defaultHostConfig,
@@ -122,22 +127,46 @@ describe("host & snippet helpers", () => {
 });
 
 describe("i18n helpers", () => {
-  it("resolves language with configured -> stored -> browser priority", () => {
+  it("resolves language with configured -> stored -> browser priority (zh/en/ja/ko)", () => {
     expect(resolveLang("en", "zh", "zh-CN")).toBe("en");
-    expect(resolveLang("zh", "en", "en-US")).toBe("zh");
+    expect(resolveLang("ja", "en", "en-US")).toBe("ja");
+    expect(resolveLang("ko", "zh", "zh-CN")).toBe("ko");
     expect(resolveLang("", "en", "zh-CN")).toBe("en");
+    expect(resolveLang("", "ja", "zh-CN")).toBe("ja");
     expect(resolveLang("", null, "zh-TW")).toBe("zh");
-    expect(resolveLang("", null, "en-US")).toBe("en");
+    expect(resolveLang("", null, "ja-JP")).toBe("ja");
+    expect(resolveLang("", null, "ko-KR")).toBe("ko");
+    expect(resolveLang("", null, "fr-FR")).toBe("en");
     expect(resolveLang(undefined, undefined, undefined)).toBe("en");
   });
 
-  it("interpolates variables and localizes validation messages", () => {
+  it("ensures all 4 languages have complete, non-empty translations", () => {
+    const baseKeys = Object.keys(dictionaries.zh).sort();
+    for (const lang of SUPPORTED_LANGS) {
+      const dict = dictionaries[lang];
+      expect(Object.keys(dict).sort()).toEqual(baseKeys);
+      for (const key of baseKeys) {
+        expect(dict[key as keyof typeof dict].trim().length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("interpolates variables and localizes validation and defaults across languages", () => {
     expect(translate("en", "topbar.activeCount", { count: 2 })).toBe("2 active");
     expect(translate("zh", "topbar.activeCount", { count: 2 })).toBe(
       "2 个活动连接",
     );
+    expect(translate("ja", "topbar.activeCount", { count: 2 })).toBe("2 件接続中");
+    expect(translate("ko", "topbar.activeCount", { count: 2 })).toBe("2개 연결 중");
+
     const bad = { ...sampleMachine(), name: "" };
     expect(validateMachine(bad, "zh")).toBe("请填写机器名称");
     expect(validateMachine(bad, "en")).toBe("Please enter a machine name");
+    expect(validateMachine(bad, "ja")).toBe("マシン名を入力してください");
+    expect(validateMachine(bad, "ko")).toBe("기기 이름을 입력하세요");
+
+    expect(newMachine("en").group).toBe("My Devices");
+    expect(newMachine("ja").group).toBe("マイデバイス");
+    expect(newMachine("ko").group).toBe("내 기기");
   });
 });

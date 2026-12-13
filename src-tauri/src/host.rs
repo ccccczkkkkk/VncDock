@@ -1,14 +1,11 @@
 use crate::{
-    connection,
+    connection, i18n,
     model::{HostConfig, HostStatus},
     store, vnc,
 };
-use std::{
-    path::Path,
-    process::{Child, Command, Stdio},
-    sync::Mutex,
-    time::Duration,
-};
+#[cfg(not(target_os = "macos"))]
+use std::process::{Command, Stdio};
+use std::{path::Path, process::Child, sync::Mutex, time::Duration};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -30,6 +27,7 @@ pub struct HostManager {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct EnvInfo {
     platform: String,
     desktop_env: String,
@@ -77,7 +75,7 @@ pub fn resolve_host_password(
     if cfg.use_fixed_password {
         let pw = saved_fixed
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "请先设置并保存固定密码，或切换为随机密码模式".to_string())?;
+            .ok_or_else(|| i18n::t("host_need_fixed_pw").to_string())?;
         vnc::encode_password(&pw)?;
         Ok(Zeroizing::new(pw))
     } else {
@@ -98,7 +96,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                     installed: true,
                     binary: Some(cfg.server_path.clone()),
                     missing_tool: None,
-                    detail: format!("使用自定义 {backend} 服务端，可随时开启本机被控"),
+                    detail: i18n::tf("host_win_detected", &[("backend", &backend)]),
                 };
             }
             return EnvInfo {
@@ -108,7 +106,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                 installed: false,
                 binary: None,
                 missing_tool: None,
-                detail: "指定的服务端程序不存在，请清空路径以使用内置 VNC 服务端".into(),
+                detail: i18n::t("server_not_found").into(),
             };
         }
         EnvInfo {
@@ -118,7 +116,13 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
             installed: true,
             binary: None,
             missing_tool: None,
-            detail: "已内置 Windows 被控服务，无需额外安装，点击即可开启".into(),
+            detail: i18n::tr(
+                "已内置 Windows 被控服务，无需额外安装，点击即可开启",
+                "Built-in Windows VNC host is ready. No extra install required.",
+                "Windows 向け VNC ホストが内蔵されています。追加インストール不要で開始できます。",
+                "Windows용 VNC 호스트가 내장되어 있습니다. 별도 설치 없이 바로 시작할 수 있습니다.",
+            )
+            .into(),
         }
     }
 
@@ -140,7 +144,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                 installed: true,
                 binary: Some(cfg.server_path.clone()),
                 missing_tool: None,
-                detail: format!("使用自定义服务端程序（{desktop_env}）"),
+                detail: i18n::tf("host_custom_server", &[("desktop", desktop_env)]),
             };
         }
 
@@ -154,7 +158,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: true,
                         binary: Some(bin),
                         missing_tool: None,
-                        detail: "已检测到 GNOME Remote Desktop (grdctl)".into(),
+                        detail: i18n::t("host_linux_grdctl_ok").into(),
                     }
                 } else {
                     EnvInfo {
@@ -164,7 +168,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: false,
                         binary: None,
                         missing_tool: None,
-                        detail: "当前为 GNOME Wayland，但未检测到 grdctl，请安装 gnome-remote-desktop 并在系统设置中启用共享".into(),
+                        detail: i18n::t("host_linux_grdctl_missing").into(),
                     }
                 }
             }
@@ -177,7 +181,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: true,
                         binary: Some(bin),
                         missing_tool: None,
-                        detail: "已检测到 KDE 桌面共享 (krfb)".into(),
+                        detail: i18n::t("host_linux_krfb_ok").into(),
                     }
                 } else {
                     EnvInfo {
@@ -187,7 +191,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: false,
                         binary: None,
                         missing_tool: Some("krfb".into()),
-                        detail: "当前为 KDE Wayland，尚未安装 krfb，可一键安装".into(),
+                        detail: i18n::t("host_linux_krfb_missing").into(),
                     }
                 }
             }
@@ -200,7 +204,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: true,
                         binary: Some(bin),
                         missing_tool: None,
-                        detail: "已检测到 wayvnc，可开启本机 Wayland 被控".into(),
+                        detail: i18n::t("host_linux_wayvnc_ok").into(),
                     }
                 } else {
                     EnvInfo {
@@ -210,7 +214,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: false,
                         binary: None,
                         missing_tool: Some("wayvnc".into()),
-                        detail: "当前为 Wayland 桌面，尚未安装 wayvnc，可一键安装".into(),
+                        detail: i18n::t("host_linux_wayvnc_missing").into(),
                     }
                 }
             }
@@ -223,7 +227,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: true,
                         binary: Some(bin),
                         missing_tool: None,
-                        detail: "已检测到 x11vnc，可开启本机 X11 被控".into(),
+                        detail: i18n::t("host_linux_x11vnc_ok").into(),
                     }
                 } else if let Some(bin) = store::find_in_path("x0vncserver") {
                     EnvInfo {
@@ -233,7 +237,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: true,
                         binary: Some(bin),
                         missing_tool: None,
-                        detail: "已检测到 x0vncserver，可开启本机 X11 被控".into(),
+                        detail: i18n::t("host_linux_x0vnc_ok").into(),
                     }
                 } else {
                     EnvInfo {
@@ -243,7 +247,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
                         installed: false,
                         binary: None,
                         missing_tool: Some("x11vnc".into()),
-                        detail: "当前为 X11 桌面，尚未安装 x11vnc，可一键安装".into(),
+                        detail: i18n::t("host_linux_x11vnc_missing").into(),
                     }
                 }
             }
@@ -260,7 +264,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
             installed: true,
             binary: None,
             missing_tool: None,
-            detail: "请在「系统设置 → 通用 → 共享 → 屏幕共享」中手动开启原生屏幕共享".into(),
+            detail: i18n::t("host_macos_guide").into(),
         }
     }
 }
@@ -318,9 +322,9 @@ impl HostManager {
             let port = if cfg.port == 0 { 5900 } else { cfg.port };
             let running = probe_local_vnc(port).await;
             let detail = if running {
-                format!("macOS 原生「屏幕共享」运行中（端口 {port}），其他设备可通过 VNC 连接本机")
+                i18n::tf("host_macos_running", &[("port", &port.to_string())])
             } else {
-                "请在「系统设置 → 通用 → 共享 → 屏幕共享」中手动开启原生屏幕共享（VncDock 不会自动修改系统设置）".into()
+                i18n::t("host_macos_guide").into()
             };
             return HostStatus {
                 running,
@@ -363,7 +367,10 @@ impl HostManager {
                     installed: true,
                     port,
                     current_password: rt.current_password.as_ref().map(|s| s.to_string()),
-                    detail: format!("本机被控已开启（{backend} · 端口 {port}）"),
+                    detail: i18n::tf(
+                        "host_running_detail",
+                        &[("backend", &backend), ("port", &port.to_string())],
+                    ),
                     missing_tool: None,
                     fixed_password_saved: fixed_saved,
                 }
@@ -433,7 +440,7 @@ impl HostManager {
                             .stderr(Stdio::null());
                         let child = cmd
                             .spawn()
-                            .map_err(|e| format!("无法启动本机 VNC 服务端：{e}"))?;
+                            .map_err(|e| i18n::tf("host_start_err", &[("e", &e.to_string())]))?;
                         (Some(child), None, Some(pf), None)
                     } else {
                         let srv =
@@ -561,9 +568,12 @@ impl HostManager {
             if let Some(ref mut child) = spawned_child {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 if let Ok(Some(status)) = child.try_wait() {
-                    return Err(format!(
-                        "VNC 服务端启动后立即退出（{status}），请检查端口 {} 是否被占用或服务端参数是否兼容",
-                        cfg.port
+                    return Err(i18n::tf(
+                        "host_exited_early",
+                        &[
+                            ("status", &status.to_string()),
+                            ("port", &cfg.port.to_string()),
+                        ],
                     ));
                 }
             }
@@ -596,11 +606,11 @@ impl HostManager {
 
     pub async fn refresh_password(&self, cfg: &HostConfig) -> Result<HostStatus, String> {
         if cfg.use_fixed_password {
-            return Err("当前为固定密码模式，无需刷新随机密码".into());
+            return Err(i18n::t("host_fixed_no_refresh").into());
         }
         let is_running = self.inner.lock().unwrap_or_else(|e| e.into_inner()).running;
         if !is_running {
-            return Err("本机被控未开启，请先开启被控".into());
+            return Err(i18n::t("host_not_running").into());
         }
         self.stop_sync();
         self.start(cfg).await
@@ -616,12 +626,12 @@ impl HostManager {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (cfg, sudo_password, pkg);
-            return Err("当前操作系统不支持通过 Linux 包管理器自动安装组件".into());
+            return Err(i18n::t("host_install_linux_only").into());
         }
         #[cfg(target_os = "linux")]
         {
             if sudo_password.is_empty() {
-                return Err("请输入本机登录密码（sudo）以安装组件".into());
+                return Err(i18n::t("host_install_need_sudo").into());
             }
             let cmd_str = connection::build_install_script(pkg)?;
             let pw = Zeroizing::new(format!("{sudo_password}\n{sudo_password}\n"));

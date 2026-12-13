@@ -25,7 +25,7 @@ export type Machine = {
 
 export type Settings = {
   viewerPath: string;
-  language?: "" | "zh" | "en";
+  language?: "" | "zh" | "en" | "ja" | "ko";
 };
 
 export type HostConfig = {
@@ -75,10 +75,10 @@ export type Credentials = {
   remember: boolean;
 };
 
-export const newMachine = (): Machine => ({
+export const newMachine = (lang: Lang = "zh"): Machine => ({
   id: crypto.randomUUID(),
   name: "",
-  group: "我的设备",
+  group: translate(lang, "app.defaultGroup"),
   os: "linux",
   host: "",
   mode: "ssh",
@@ -190,7 +190,10 @@ export function buildHostShareSnippet(opts: {
   return JSON.stringify(payload);
 }
 
-export function parseMachineSnippet(raw: string): Machine | null {
+export function parseMachineSnippet(
+  raw: string,
+  lang: Lang = "zh",
+): Machine | null {
   const text = raw.trim();
   if (!text) return null;
 
@@ -208,7 +211,7 @@ export function parseMachineSnippet(raw: string): Machine | null {
         "mode" in obj;
       if (!hasKnownField) return null;
 
-      const base = newMachine();
+      const base = newMachine(lang);
       const mode = obj.mode === "ssh" ? "ssh" : "direct";
       const os = normalizeOs(typeof obj.os === "string" ? obj.os : base.os);
       const host = typeof obj.host === "string" ? obj.host.trim() : "";
@@ -234,7 +237,7 @@ export function parseMachineSnippet(raw: string): Machine | null {
       const name =
         typeof obj.name === "string" && obj.name.trim()
           ? obj.name.trim()
-          : host || "Remote Machine";
+          : host || translate(lang, "paste.defaultMachineName");
       const username =
         typeof obj.username === "string" ? obj.username.trim() : "";
       const group =
@@ -289,10 +292,13 @@ export function parseMachineSnippet(raw: string): Machine | null {
               portParam < 65536
             ? portParam
             : 22;
-      const base = newMachine();
+      const base = newMachine(lang);
       return {
         ...base,
-        name: (params.get("name") ?? "").trim() || host || "Remote Machine",
+        name:
+          (params.get("name") ?? "").trim() ||
+          host ||
+          translate(lang, "paste.defaultMachineName"),
         os: normalizeOs(params.get("os") ?? undefined),
         mode,
         host,
@@ -312,7 +318,7 @@ export function parseMachineSnippet(raw: string): Machine | null {
     const host = hostPortMatch[1];
     const port = Number(hostPortMatch[2]);
     if (Number.isInteger(port) && port > 0 && port < 65536) {
-      const base = newMachine();
+      const base = newMachine(lang);
       return {
         ...base,
         name: host,
