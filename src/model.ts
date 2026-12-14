@@ -52,13 +52,32 @@ export function normalizeDisplayOptions(
   };
 }
 
+export type MachineMode = "ssh" | "direct" | "native" | "ssh-native";
+export type HostProtocol = "h264" | "vnc";
+
+export const isSshMode = (mode: MachineMode) =>
+  mode === "ssh" || mode === "ssh-native";
+
+export const isNativeMode = (mode: MachineMode) =>
+  mode === "native" || mode === "ssh-native";
+
+export type NativeStreamInfo = {
+  id: string;
+  machineName: string;
+  wsUrl: string;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string;
+};
+
 export type Machine = {
   id: string;
   name: string;
   group: string;
   os: string;
   host: string;
-  mode: "ssh" | "direct";
+  mode: MachineMode;
   sshPort: number;
   username: string;
   auth: "password" | "key";
@@ -85,6 +104,7 @@ export type HostConfig = {
   port: number;
   useFixedPassword: boolean;
   serverPath: string;
+  protocol?: HostProtocol;
 };
 
 export type HostStatus = {
@@ -104,6 +124,7 @@ export const defaultHostConfig = (): HostConfig => ({
   port: 5900,
   useFixedPassword: false,
   serverPath: "",
+  protocol: "h264",
 });
 
 export type Config = {
@@ -165,11 +186,11 @@ export function validateMachine(m: Machine, lang: Lang = "zh"): string | null {
     )
   )
     return translate(lang, "validate.port");
-  if (m.mode === "ssh" && !m.username.trim())
+  if (isSshMode(m.mode) && !m.username.trim())
     return translate(lang, "validate.username");
-  if (m.mode === "ssh" && !m.vncHost.trim())
+  if (isSshMode(m.mode) && !m.vncHost.trim())
     return translate(lang, "validate.vncHost");
-  if (m.mode === "ssh" && m.auth === "key" && !m.keyPath.trim())
+  if (isSshMode(m.mode) && m.auth === "key" && !m.keyPath.trim())
     return translate(lang, "validate.keyPath");
   if (m.autoStart && m.mode === "ssh" && !/^:\d+(\.\d+)?$/.test(m.display))
     return translate(lang, "validate.display");
@@ -177,8 +198,11 @@ export function validateMachine(m: Machine, lang: Lang = "zh"): string | null {
 }
 
 export function isAdvancedValidationIssue(m: Machine): boolean {
-  if (m.mode === "ssh" && !m.vncHost.trim()) return true;
-  if (m.mode === "ssh" && (!Number.isInteger(m.vncPort) || m.vncPort <= 0 || m.vncPort >= 65536))
+  if (isSshMode(m.mode) && !m.vncHost.trim()) return true;
+  if (
+    isSshMode(m.mode) &&
+    (!Number.isInteger(m.vncPort) || m.vncPort <= 0 || m.vncPort >= 65536)
+  )
     return true;
   if (m.autoStart && m.mode === "ssh" && !/^:\d+(\.\d+)?$/.test(m.display))
     return true;
@@ -232,16 +256,24 @@ export function buildHostShareSnippet(opts: {
   port: number;
   os: string;
   name?: string;
+  mode?: MachineMode;
 }): string {
   const payload = {
     vncdock: 1,
     name: opts.name?.trim() || "Local Desktop",
     os: normalizeOs(opts.os),
-    mode: "direct" as const,
+    mode: opts.mode ?? ("direct" as const),
     host: (opts.host ?? "").trim(),
     vncPort: Number.isInteger(opts.port) && opts.port > 0 && opts.port < 65536 ? opts.port : 5900,
   };
   return JSON.stringify(payload);
+}
+
+function normalizeMode(raw: unknown): MachineMode {
+  if (raw === "ssh" || raw === "direct" || raw === "native" || raw === "ssh-native") {
+    return raw;
+  }
+  return "direct";
 }
 
 export function parseMachineSnippet(
@@ -266,7 +298,7 @@ export function parseMachineSnippet(
       if (!hasKnownField) return null;
 
       const base = newMachine(lang);
-      const mode = obj.mode === "ssh" ? "ssh" : "direct";
+      const mode = normalizeMode(obj.mode);
       const os = normalizeOs(typeof obj.os === "string" ? obj.os : base.os);
       const host = typeof obj.host === "string" ? obj.host.trim() : "";
       const vncPort =
@@ -322,7 +354,7 @@ export function parseMachineSnippet(
   if (/^(?:vncdock|desklink):\/\//i.test(text)) {
     try {
       const url = new URL(text);
-      const mode = url.hostname.toLowerCase() === "ssh" ? "ssh" : "direct";
+      const mode = normalizeMode(url.hostname.toLowerCase());
       const params = url.searchParams;
       const host = (params.get("host") ?? "").trim();
       const portParam = Number(params.get("port") ?? "");
@@ -331,7 +363,7 @@ export function parseMachineSnippet(
       const vncPort =
         Number.isInteger(vncPortParam) && vncPortParam > 0 && vncPortParam < 65536
           ? vncPortParam
-          : mode === "direct" &&
+          : !isSshMode(mode) &&
               Number.isInteger(portParam) &&
               portParam > 0 &&
               portParam < 65536
@@ -340,7 +372,7 @@ export function parseMachineSnippet(
       const sshPort =
         Number.isInteger(sshPortParam) && sshPortParam > 0 && sshPortParam < 65536
           ? sshPortParam
-          : mode === "ssh" &&
+          : isSshMode(mode) &&
               Number.isInteger(portParam) &&
               portParam > 0 &&
               portParam < 65536

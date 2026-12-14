@@ -22,6 +22,7 @@ import {
   VncEncoding,
   defaultDisplayOptions,
   isAdvancedValidationIssue,
+  isSshMode,
   normalizeDisplayOptions,
   usesEphemeralVnc,
   validateMachine,
@@ -101,6 +102,7 @@ export function EditorModal({
   }
 
   const ephemeralVnc = usesEphemeralVnc(m);
+  const sshMode = isSshMode(m.mode);
 
   async function clearOne(kind: "ssh" | "vnc") {
     try {
@@ -228,6 +230,8 @@ export function EditorModal({
               >
                 <option value="ssh">{t("editor.modeSsh")}</option>
                 <option value="direct">{t("editor.modeDirect")}</option>
+                <option value="native">{t("editor.modeNative")}</option>
+                <option value="ssh-native">{t("editor.modeSshNative")}</option>
               </select>
             </Field>
           </div>
@@ -235,7 +239,7 @@ export function EditorModal({
           <div className="section-heading">{t("editor.networkSection")}</div>
           <div className="form-grid">
             <Field
-              label={m.mode === "ssh" ? t("editor.sshHost") : t("editor.vncHost")}
+              label={sshMode ? t("editor.sshHost") : t("editor.vncHost")}
             >
               <input
                 value={m.host}
@@ -245,23 +249,23 @@ export function EditorModal({
               />
             </Field>
             <Field
-              label={m.mode === "ssh" ? t("editor.sshPort") : t("editor.vncPort")}
+              label={sshMode ? t("editor.sshPort") : t("editor.vncPort")}
             >
               <input
                 inputMode="numeric"
-                value={m.mode === "ssh" ? sshPortText : vncPortText}
+                value={sshMode ? sshPortText : vncPortText}
                 onChange={(e) =>
                   updatePort(
-                    m.mode === "ssh" ? "sshPort" : "vncPort",
+                    sshMode ? "sshPort" : "vncPort",
                     e.target.value,
                   )
                 }
-                placeholder={m.mode === "ssh" ? "22" : "5900"}
+                placeholder={sshMode ? "22" : "5900"}
               />
             </Field>
           </div>
 
-          {m.mode === "ssh" && (
+          {sshMode && (
             <>
               <div className="form-grid">
                 <Field label={t("editor.username")}>
@@ -301,17 +305,19 @@ export function EditorModal({
                   </div>
                 </Field>
               )}
-              <label className="check-panel">
-                <input
-                  type="checkbox"
-                  checked={m.autoStart}
-                  onChange={(e) => update("autoStart", e.target.checked)}
-                />
-                <div>
-                  <strong>{t("editor.autoStartTitle")}</strong>
-                  <small>{t("editor.autoStartDesc")}</small>
-                </div>
-              </label>
+              {m.mode === "ssh" && (
+                <label className="check-panel">
+                  <input
+                    type="checkbox"
+                    checked={m.autoStart}
+                    onChange={(e) => update("autoStart", e.target.checked)}
+                  />
+                  <div>
+                    <strong>{t("editor.autoStartTitle")}</strong>
+                    <small>{t("editor.autoStartDesc")}</small>
+                  </div>
+                </label>
+              )}
             </>
           )}
 
@@ -349,7 +355,7 @@ export function EditorModal({
             </Field>
           )}
           <div className="form-grid">
-            {m.mode === "ssh" && (
+            {sshMode && (
               <Field
                 label={
                   m.auth === "key"
@@ -446,7 +452,7 @@ export function EditorModal({
 
           {advanced && (
             <div className="advanced-fields">
-              {m.mode === "ssh" && (
+              {sshMode && (
                 <div className="form-grid">
                   <Field label={t("editor.remoteVncHost")}>
                     <input

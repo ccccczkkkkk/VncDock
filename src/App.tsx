@@ -37,8 +37,11 @@ import {
   Config,
   HostStatus,
   Machine,
+  NativeStreamInfo,
   Session,
   filterMachines,
+  isNativeMode,
+  isSshMode,
   newMachine,
   parseMachineSnippet,
   usesEphemeralVnc,
@@ -50,6 +53,7 @@ import { HostView } from "./components/HostView";
 import { MachineCard } from "./components/MachineCard";
 import { Field, Modal } from "./components/Modal";
 import { SettingsModal } from "./components/SettingsModal";
+import { StreamViewer } from "./components/StreamViewer";
 import { CredentialState, Log, busy, errorMessage } from "./components/shared";
 
 export default function App() {
@@ -65,6 +69,10 @@ export default function App() {
   const [settings, setSettings] = useState(false);
   const [help, setHelp] = useState(false);
   const [connect, setConnect] = useState<Machine | null>(null);
+  const [activeStream, setActiveStream] = useState<{
+    info: NativeStreamInfo;
+    machine: Machine;
+  } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [pasteError, setPasteError] = useState("");
@@ -225,6 +233,7 @@ export default function App() {
   const activeCount = Object.values(sessions).filter(busy).length;
 
   async function disconnect(id: string) {
+    setActiveStream((cur) => (cur?.info.id === id ? null : cur));
     try {
       await call("disconnect_machine", { id });
     } catch (e) {
@@ -233,9 +242,11 @@ export default function App() {
   }
 
   async function startConnection(m: Machine) {
+    const sshMode = isSshMode(m.mode);
+    const nativeMode = isNativeMode(m.mode);
     if (
       !native ||
-      (m.mode === "ssh" && !config?.knownHosts[`[${m.host}]:${m.sshPort}`])
+      (sshMode && !config?.knownHosts[`[${m.host}]:${m.sshPort}`])
     ) {
       setConnect(m);
       return;
@@ -245,11 +256,10 @@ export default function App() {
       const saved = await call<CredentialState>("credential_state", {
         id: m.id,
       });
-      const sshReady =
-        m.mode === "direct" || m.auth === "key" || saved.sshSaved;
+      const sshReady = !sshMode || m.auth === "key" || saved.sshSaved;
       const vncReady = usesEphemeralVnc(m) || saved.vncSaved;
       if (sshReady && vncReady) {
-        await call("connect_machine", {
+        const payload = {
           id: m.id,
           credentials: {
             sshPassword: "",
@@ -257,7 +267,16 @@ export default function App() {
             remember: false,
             useSaved: true,
           },
-        });
+        };
+        if (nativeMode) {
+          const info = await call<NativeStreamInfo>(
+            "start_native_stream",
+            payload,
+          );
+          setActiveStream({ info, machine: m });
+          return;
+        }
+        await call("connect_machine", payload);
         setSessions((s) =>
           busy(s[m.id])
             ? s
@@ -313,7 +332,7 @@ export default function App() {
   }
 
   async function copyHost(m: Machine) {
-    const port = m.mode === "ssh" ? m.sshPort : m.vncPort;
+    const port = isSshMode(m.mode) ? m.sshPort : m.vncPort;
     const text = `${m.host}:${port}`;
     try {
       await navigator.clipboard.writeText(text);
@@ -820,6 +839,18 @@ export default function App() {
               );
               setConnect(null);
             }}
+            onNativeStart={(info) => {
+              setActiveStream({ info, machine: connect });
+              setConnect(null);
+            }}
+          />
+        )}
+
+        {activeStream && (
+          <StreamViewer
+            stream={activeStream.info}
+            machine={activeStream.machine}
+            onDisconnect={() => disconnect(activeStream.info.id)}
           />
         )}
 

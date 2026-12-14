@@ -17,6 +17,7 @@ struct HostRuntime {
     current_password: Option<Zeroizing<String>>,
     child: Option<Child>,
     builtin_server: Option<crate::win_vnc::ServerHandle>,
+    stream_server: Option<crate::stream_host::StreamHostHandle>,
     _password_file: Option<vnc::PasswordFile>,
     _temp_dir: Option<tempfile::TempDir>,
 }
@@ -84,6 +85,40 @@ pub fn resolve_host_password(
 }
 
 fn detect_env(cfg: &HostConfig) -> EnvInfo {
+    if cfg.protocol == "h264" {
+        let (platform, desktop_env) = {
+            #[cfg(target_os = "windows")]
+            {
+                ("windows", "Windows")
+            }
+            #[cfg(target_os = "macos")]
+            {
+                ("macos", "macOS")
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let st = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+                let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+                ("linux", detect_linux_desktop(&st, &de).0)
+            }
+        };
+        return EnvInfo {
+            platform: platform.into(),
+            desktop_env: desktop_env.into(),
+            backend: "Native H.264".into(),
+            installed: true,
+            binary: None,
+            missing_tool: None,
+            detail: i18n::tr(
+                "已内置原生 H.264 串流服务端，无需外部软件，点击即可开启",
+                "Built-in native H.264 stream host is ready. No external server required.",
+                "ネイティブ H.264 ストリームホストが内蔵されています。外部ソフト不要で開始できます。",
+                "기본 H.264 스트림 호스트가 내장되어 있습니다. 별도 설치 없이 바로 시작할 수 있습니다.",
+            )
+            .into(),
+        };
+    }
+
     #[cfg(target_os = "windows")]
     {
         if !cfg.server_path.is_empty() {
@@ -290,6 +325,9 @@ fn fixed_password_is_saved() -> bool {
 }
 
 fn cleanup_runtime(rt: &mut HostRuntime) {
+    if let Some(srv) = rt.stream_server.take() {
+        srv.stop();
+    }
     if let Some(srv) = rt.builtin_server.take() {
         srv.stop();
     }
@@ -318,7 +356,7 @@ impl HostManager {
         let fixed_saved = fixed_password_is_saved();
 
         #[cfg(target_os = "macos")]
-        {
+        if cfg.protocol == "vnc" {
             let port = if cfg.port == 0 { 5900 } else { cfg.port };
             let running = probe_local_vnc(port).await;
             let detail = if running {
@@ -340,7 +378,6 @@ impl HostManager {
             };
         }
 
-        #[cfg(not(target_os = "macos"))]
         {
             let mut rt = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(child) = rt.child.as_mut() {
@@ -393,6 +430,30 @@ impl HostManager {
 
     pub async fn start(&self, cfg: &HostConfig) -> Result<HostStatus, String> {
         cfg.validate()?;
+
+        if cfg.protocol == "h264" {
+            let saved_fixed = if cfg.use_fixed_password {
+                store::password("local-host", "vnc")?
+            } else {
+                None
+            };
+            let password = resolve_host_password(cfg, saved_fixed)?;
+            {
+                let mut rt = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                cleanup_runtime(&mut rt);
+            }
+            let srv = crate::stream_host::start_stream_host(cfg.port, password.clone()).await?;
+            {
+                let mut rt = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                cleanup_runtime(&mut rt);
+                rt.running = true;
+                rt.port = cfg.port;
+                rt.backend = "Native H.264".into();
+                rt.current_password = Some(password);
+                rt.stream_server = Some(srv);
+            }
+            return Ok(self.status(cfg).await);
+        }
 
         #[cfg(target_os = "macos")]
         {

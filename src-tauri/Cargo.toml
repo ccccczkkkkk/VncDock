@@ -1,6 +1,6 @@
 [package]
 name = "vncdock"
-version = "0.5.7"
+version = "0.6.0-alpha.1"
 license = "GPL-2.0-or-later"
 description = "Local remote desktop connection manager"
 edition = "2021"
@@ -23,6 +23,7 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync
 uuid = { version = "1", features = ["v4"] }
 des = "0.8"
 flate2 = "1"
+openh264 = "0.6"
 tempfile = "3"
 zeroize = "1"
 

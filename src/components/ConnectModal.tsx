@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { AlertCircle, ArrowRight, LoaderCircle, ShieldCheck } from "lucide-react";
 import { call, native } from "../api";
 import { useI18n } from "../i18n";
-import { Config, Machine, usesEphemeralVnc } from "../model";
+import {
+  Config,
+  Machine,
+  NativeStreamInfo,
+  isNativeMode,
+  isSshMode,
+  usesEphemeralVnc,
+} from "../model";
 import { Field, Modal } from "./Modal";
 import { CredentialState, errorMessage } from "./shared";
 
@@ -12,12 +19,14 @@ export function ConnectModal({
   onConfig,
   onClose,
   onStart,
+  onNativeStart,
 }: {
   machine: Machine;
   config: Config;
   onConfig: (c: Config) => void;
   onClose: () => void;
   onStart: () => void;
+  onNativeStart?: (info: NativeStreamInfo) => void;
 }) {
   const { t } = useI18n();
   const [creds, setCreds] = useState<CredentialState>({
@@ -34,9 +43,11 @@ export function ConnectModal({
   const [working, setWorking] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
 
+  const sshMode = isSshMode(m.mode);
+  const nativeMode = isNativeMode(m.mode);
   const ephemeralVnc = usesEphemeralVnc(m);
   const trusted =
-    m.mode === "direct" || !!config.knownHosts[`[${m.host}]:${m.sshPort}`];
+    !sshMode || !!config.knownHosts[`[${m.host}]:${m.sshPort}`];
 
   useEffect(() => {
     call<CredentialState>("credential_state", { id: m.id })
@@ -44,6 +55,29 @@ export function ConnectModal({
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setLoaded(true));
   }, [m.id]);
+
+  async function launchSession() {
+    const payload = {
+      id: m.id,
+      credentials: {
+        sshPassword: ssh,
+        vncPassword: ephemeralVnc ? "" : vnc,
+        remember,
+        useSaved,
+      },
+    };
+    if (nativeMode) {
+      const info = await call<NativeStreamInfo>("start_native_stream", payload);
+      setSsh("");
+      setVnc("");
+      onNativeStart?.(info);
+    } else {
+      await call("connect_machine", payload);
+      setSsh("");
+      setVnc("");
+      onStart();
+    }
+  }
 
   async function submit() {
     if (working) return;
@@ -54,21 +88,10 @@ export function ConnectModal({
         onConfig(await call("trust_host", { id: m.id, fingerprint }));
         setFingerprint("");
         const sshReady =
-          m.mode === "direct" || m.auth === "key" || creds.sshSaved || !!ssh;
+          !sshMode || m.auth === "key" || creds.sshSaved || !!ssh;
         const vncReady = ephemeralVnc || creds.vncSaved || !!vnc;
         if (sshReady && vncReady) {
-          await call("connect_machine", {
-            id: m.id,
-            credentials: {
-              sshPassword: ssh,
-              vncPassword: ephemeralVnc ? "" : vnc,
-              remember,
-              useSaved,
-            },
-          });
-          setSsh("");
-          setVnc("");
-          onStart();
+          await launchSession();
         }
       } catch (e) {
         setError(errorMessage(e));
@@ -91,18 +114,7 @@ export function ConnectModal({
         setFingerprint(await call("probe_host", { id: m.id }));
         return;
       }
-      await call("connect_machine", {
-        id: m.id,
-        credentials: {
-          sshPassword: ssh,
-          vncPassword: ephemeralVnc ? "" : vnc,
-          remember,
-          useSaved,
-        },
-      });
-      setSsh("");
-      setVnc("");
-      onStart();
+      await launchSession();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -120,7 +132,7 @@ export function ConnectModal({
       sub={
         fingerprint
           ? `${m.host}:${m.sshPort}`
-          : `${m.mode === "ssh" ? `${m.username}@` : ""}${m.host}`
+          : `${sshMode ? `${m.username}@` : ""}${m.host}`
       }
       onClose={() => {
         if (!working) onClose();
@@ -159,7 +171,7 @@ export function ConnectModal({
               </label>
             )}
 
-            {m.mode === "ssh" && (
+            {sshMode && (
               <Field
                 label={
                   m.auth === "key"
@@ -194,7 +206,7 @@ export function ConnectModal({
                 }
               >
                 <input
-                  autoFocus={m.mode === "direct"}
+                  autoFocus={!sshMode}
                   type="password"
                   value={vnc}
                   onChange={(e) => {

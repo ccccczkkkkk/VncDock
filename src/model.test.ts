@@ -10,12 +10,29 @@ import {
   defaultDisplayOptions,
   defaultHostConfig,
   filterMachines,
+  isNativeMode,
+  isSshMode,
   newMachine,
   normalizeDisplayOptions,
   parseMachineSnippet,
   parseMissingVncTool,
   validateMachine,
 } from "./model";
+import {
+  MSG_ERROR,
+  MSG_KEY_EVENT,
+  MSG_POINTER_EVENT,
+  MSG_REQUEST_KEYFRAME,
+  MSG_SERVER_HELLO,
+  MSG_VIDEO_FRAME,
+  decodeServerMessage,
+  domButtonsToProtocolMask,
+  domKeyToX11Keysym,
+  encodeKeyEvent,
+  encodePointerEvent,
+  encodeRequestKeyframe,
+  parseAvcCodecFromAnnexB,
+} from "./streamProto";
 
 const sampleMachine = () => ({
   ...newMachine(),
@@ -56,6 +73,7 @@ describe("host & snippet helpers", () => {
       port: 5900,
       useFixedPassword: false,
       serverPath: "",
+      protocol: "h264",
     });
   });
 
@@ -217,5 +235,104 @@ describe("display options", () => {
       compressLevel: 2,
       qualityLevel: 8,
     });
+  });
+});
+
+describe("native H.264 stream protocol helpers", () => {
+  it("recognizes native and ssh-native modes in validation and helpers", () => {
+    expect(isNativeMode("native")).toBe(true);
+    expect(isNativeMode("ssh-native")).toBe(true);
+    expect(isNativeMode("ssh")).toBe(false);
+    expect(isSshMode("ssh-native")).toBe(true);
+    expect(isSshMode("native")).toBe(false);
+
+    const directNative = { ...sampleMachine(), mode: "native" as const, username: "" };
+    expect(validateMachine(directNative)).toBeNull();
+
+    const sshNativeNoUser = {
+      ...sampleMachine(),
+      mode: "ssh-native" as const,
+      username: "",
+    };
+    expect(validateMachine(sshNativeNoUser)).not.toBeNull();
+  });
+
+  it("encodes pointer, key, and keyframe client messages with exact big-endian layout", () => {
+    const ptr = encodePointerEvent(5, 1920, 1080, -120);
+    expect(ptr.byteLength).toBe(8);
+    const pv = new DataView(ptr.buffer);
+    expect(pv.getUint8(0)).toBe(MSG_POINTER_EVENT);
+    expect(pv.getUint8(1)).toBe(5);
+    expect(pv.getUint16(2, false)).toBe(1920);
+    expect(pv.getUint16(4, false)).toBe(1080);
+    expect(pv.getInt16(6, false)).toBe(-120);
+
+    const key = encodeKeyEvent(true, 0xff0d);
+    expect(key.byteLength).toBe(6);
+    const kv = new DataView(key.buffer);
+    expect(kv.getUint8(0)).toBe(MSG_KEY_EVENT);
+    expect(kv.getUint8(1)).toBe(1);
+    expect(kv.getUint32(2, false)).toBe(0xff0d);
+
+    const kf = encodeRequestKeyframe();
+    expect(Array.from(kf)).toEqual([MSG_REQUEST_KEYFRAME]);
+  });
+
+  it("decodes ServerHello, VideoFrame, and Error binary messages", () => {
+    const enc = new TextEncoder();
+    const helloPayload = enc.encode(
+      JSON.stringify({ width: 1920, height: 1080, fps: 20, codec: "h264" }),
+    );
+    const helloBuf = new Uint8Array(1 + helloPayload.length);
+    helloBuf[0] = MSG_SERVER_HELLO;
+    helloBuf.set(helloPayload, 1);
+    expect(decodeServerMessage(helloBuf.buffer)).toEqual({
+      type: "hello",
+      hello: { width: 1920, height: 1080, fps: 20, codec: "h264" },
+    });
+
+    const frameBuf = new ArrayBuffer(14 + 4);
+    const fv = new DataView(frameBuf);
+    fv.setUint8(0, MSG_VIDEO_FRAME);
+    fv.setUint8(1, 0x01);
+    fv.setBigUint64(2, 123456n, false);
+    fv.setUint16(10, 1280, false);
+    fv.setUint16(12, 720, false);
+    new Uint8Array(frameBuf, 14).set([0x00, 0x00, 0x00, 0x01]);
+    const decoded = decodeServerMessage(frameBuf);
+    expect(decoded?.type).toBe("frame");
+    if (decoded?.type === "frame") {
+      expect(decoded.keyframe).toBe(true);
+      expect(decoded.timestampUs).toBe(123456);
+      expect(decoded.width).toBe(1280);
+      expect(decoded.height).toBe(720);
+      expect(Array.from(decoded.data)).toEqual([0, 0, 0, 1]);
+    }
+
+    const errBytes = enc.encode("bad password");
+    const errBuf = new Uint8Array(1 + errBytes.length);
+    errBuf[0] = MSG_ERROR;
+    errBuf.set(errBytes, 1);
+    expect(decodeServerMessage(errBuf.buffer)).toEqual({
+      type: "error",
+      message: "bad password",
+    });
+  });
+
+  it("parses Annex-B SPS codec string and maps DOM keys / buttons to X11 keysyms", () => {
+    const sps = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0xda]);
+    expect(parseAvcCodecFromAnnexB(sps)).toBe("avc1.42e01f");
+    expect(parseAvcCodecFromAnnexB(new Uint8Array([0, 0, 1, 0x65, 1, 2]))).toBeNull();
+
+    expect(domKeyToX11Keysym({ key: "Enter" })).toBe(0xff0d);
+    expect(domKeyToX11Keysym({ key: "a" })).toBe(0x61);
+    expect(domKeyToX11Keysym({ key: "Shift", code: "ShiftRight" })).toBe(0xffe2);
+    expect(domKeyToX11Keysym({ key: "中" })).toBe(0x01000000 | 0x4e2d);
+
+    // DOM buttons: 1=L, 2=R, 4=M -> protocol: 1=L, 2=M, 4=R
+    expect(domButtonsToProtocolMask(1)).toBe(1);
+    expect(domButtonsToProtocolMask(2)).toBe(4);
+    expect(domButtonsToProtocolMask(4)).toBe(2);
+    expect(domButtonsToProtocolMask(3)).toBe(5);
   });
 });

@@ -19,6 +19,7 @@ import { useI18n } from "../i18n";
 import {
   Config,
   HostConfig,
+  HostProtocol,
   HostStatus,
   buildHostShareSnippet,
   defaultHostConfig,
@@ -52,6 +53,9 @@ export function HostView({
   const { t } = useI18n();
   const initialHost = config.host ?? defaultHostConfig();
   const [portText, setPortText] = useState(String(initialHost.port || 5900));
+  const [protocol, setProtocol] = useState<HostProtocol>(
+    initialHost.protocol === "vnc" ? "vnc" : "h264",
+  );
   const [useFixedPassword, setUseFixedPassword] = useState(
     initialHost.useFixedPassword,
   );
@@ -76,6 +80,7 @@ export function HostView({
   useEffect(() => {
     const h = config.host ?? defaultHostConfig();
     setPortText(String(h.port || 5900));
+    setProtocol(h.protocol === "vnc" ? "vnc" : "h264");
     setUseFixedPassword(h.useFixedPassword);
     setServerPath(h.serverPath);
   }, [config.host]);
@@ -85,12 +90,14 @@ export function HostView({
     Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort < 65536;
 
   const isMac = (status?.platform ?? "").toLowerCase().includes("mac");
+  const macLegacyVnc = isMac && protocol === "vnc";
   const running = !!status?.running;
   const canInstallMissing =
     !!status?.missingTool && INSTALLABLE_LINUX_TOOLS.has(status.missingTool);
 
   const dirty =
     parsedPort !== initialHost.port ||
+    protocol !== (initialHost.protocol === "vnc" ? "vnc" : "h264") ||
     useFixedPassword !== initialHost.useFixedPassword ||
     serverPath.trim() !== initialHost.serverPath.trim() ||
     fixedPassword.length > 0;
@@ -115,6 +122,7 @@ export function HostView({
         port: parsedPort,
         useFixedPassword,
         serverPath: serverPath.trim(),
+        protocol,
       };
       const updated = await call<Config>("save_host_config", {
         host: nextHost,
@@ -226,6 +234,7 @@ export function HostView({
       port: portValid ? parsedPort : status?.port || 5900,
       os: status?.platform || "linux",
       name: shareName || t("host.defaultShareName"),
+      mode: protocol === "h264" ? "native" : "direct",
     });
     await copyText(snippet, t("host.shareCopied"));
   }
@@ -310,7 +319,7 @@ export function HostView({
           </div>
 
           <div className="host-status-actions">
-            {isMac ? (
+            {macLegacyVnc ? (
               <button
                 type="button"
                 className="secondary"
@@ -415,8 +424,8 @@ export function HostView({
           </div>
         )}
 
-        {/* macOS Manual Screen Sharing Instructions */}
-        {isMac && (
+        {/* macOS Manual Screen Sharing Instructions (Legacy VNC mode only) */}
+        {macLegacyVnc && (
           <div className="host-macos-guide">
             <div className="host-macos-title">
               <Shield size={15} />
@@ -452,6 +461,20 @@ export function HostView({
 
           <fieldset disabled={running || saving || working}>
             <div className="form-grid">
+              <Field
+                label={t("host.protocolLabel")}
+                hint={t("host.protocolHint")}
+              >
+                <select
+                  value={protocol}
+                  onChange={(e) =>
+                    setProtocol(e.target.value === "vnc" ? "vnc" : "h264")
+                  }
+                >
+                  <option value="h264">{t("host.protocolH264")}</option>
+                  <option value="vnc">{t("host.protocolVnc")}</option>
+                </select>
+              </Field>
               <Field label={t("host.portLabel")} hint={t("host.portHint")}>
                 <input
                   inputMode="numeric"
@@ -462,31 +485,32 @@ export function HostView({
                   placeholder="5900"
                 />
               </Field>
-              {!isMac && (
-                <Field
-                  label={t("host.serverPathLabel")}
-                  hint={t("host.serverPathHint")}
-                >
-                  <div className="input-action">
-                    <input
-                      value={serverPath}
-                      onChange={(e) => setServerPath(e.target.value)}
-                      placeholder={t("host.serverPathPlaceholder")}
-                    />
-                    <button
-                      type="button"
-                      className="secondary small"
-                      onClick={pickServerBinary}
-                    >
-                      <FolderOpen size={13} />
-                      {t("app.browse")}
-                    </button>
-                  </div>
-                </Field>
-              )}
             </div>
 
-            {!isMac && (
+            {protocol === "vnc" && !isMac && (
+              <Field
+                label={t("host.serverPathLabel")}
+                hint={t("host.serverPathHint")}
+              >
+                <div className="input-action">
+                  <input
+                    value={serverPath}
+                    onChange={(e) => setServerPath(e.target.value)}
+                    placeholder={t("host.serverPathPlaceholder")}
+                  />
+                  <button
+                    type="button"
+                    className="secondary small"
+                    onClick={pickServerBinary}
+                  >
+                    <FolderOpen size={13} />
+                    {t("app.browse")}
+                  </button>
+                </div>
+              </Field>
+            )}
+
+            {!macLegacyVnc && (
               <>
                 <label className="check-panel">
                   <input

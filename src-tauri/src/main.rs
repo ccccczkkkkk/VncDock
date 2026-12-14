@@ -4,6 +4,9 @@ mod host;
 mod i18n;
 mod model;
 mod store;
+mod stream_client;
+mod stream_host;
+mod stream_proto;
 mod vnc;
 mod win_vnc;
 use model::*;
@@ -351,6 +354,90 @@ fn connect_machine(
     Ok(())
 }
 #[tauri::command]
+async fn start_native_stream(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    credentials: Credentials,
+) -> Result<stream_client::NativeStreamInfo, String> {
+    let (m, pin) = {
+        let _g = lock(&state.config_lock);
+        let c = store::read(&app)?;
+        let m = c
+            .machines
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+            .ok_or_else(|| i18n::t("machine_not_found").to_string())?;
+        m.validate()?;
+        let pin = c.known_hosts.get(&m.host_key()).cloned();
+        (m, pin)
+    };
+    if m.mode == "ssh-native" && pin.is_none() {
+        return Err(i18n::t("pin_required").into());
+    }
+    let mut ssh = zeroize::Zeroizing::new(credentials.ssh_password);
+    let mut vnc = zeroize::Zeroizing::new(credentials.vnc_password);
+    if credentials.use_saved {
+        if ssh.is_empty() {
+            if let Some(s) = store::password(&id, "ssh")? {
+                *ssh = s;
+            }
+        }
+        if vnc.is_empty() {
+            if let Some(s) = store::password(&id, "vnc")? {
+                *vnc = s;
+            }
+        }
+    }
+    if m.mode == "ssh-native" && m.auth == "password" && ssh.is_empty() {
+        return Err(i18n::t("ssh_password_required").into());
+    }
+    vnc::encode_password(&vnc)?;
+
+    let (stop, rx) = watch::channel(false);
+    {
+        let mut sessions = lock(&state.sessions);
+        if sessions.get(&id).is_some_and(|s| active(&s.status.phase)) {
+            return Err(i18n::t("machine_already_active").into());
+        }
+        sessions.insert(
+            id.clone(),
+            ManagedSession {
+                status: SessionStatus {
+                    id: id.clone(),
+                    phase: "connecting".into(),
+                    detail: i18n::t("phase_connecting").into(),
+                    local_port: None,
+                    started_at: now(),
+                },
+                stop,
+            },
+        );
+    }
+
+    match stream_client::start_native_bridge(
+        app.clone(),
+        m,
+        pin,
+        connection::ConnectSecrets {
+            ssh,
+            vnc,
+            remember: credentials.remember,
+        },
+        rx,
+    )
+    .await
+    {
+        Ok(info) => Ok(info),
+        Err(e) => {
+            connection::report(&app, &id, "error", &e, None);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
 fn disconnect_machine(state: State<AppState>, id: String) {
     if let Some(s) = state.sessions.lock().unwrap().get(&id) {
         let _ = s.stop.send(true);
@@ -592,6 +679,7 @@ fn main() {
             probe_host,
             trust_host,
             connect_machine,
+            start_native_stream,
             disconnect_machine,
             get_sessions,
             get_logs,

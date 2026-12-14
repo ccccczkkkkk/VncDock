@@ -115,6 +115,11 @@ impl Drop for ServerHandle {
 }
 
 #[cfg(target_os = "windows")]
+pub fn windows_backend() -> Result<Arc<dyn ScreenBackend>, String> {
+    platform::WindowsBackend::new().map(|b| Arc::new(b) as Arc<dyn ScreenBackend>)
+}
+
+#[cfg(target_os = "windows")]
 pub async fn start_windows_server(
     port: u16,
     password: Zeroizing<String>,

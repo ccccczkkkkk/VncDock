@@ -17,7 +17,7 @@ import {
   Unplug,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { Machine, Session, parseMissingVncTool } from "../model";
+import { Machine, Session, isSshMode, parseMissingVncTool } from "../model";
 import { busy, statusLabel } from "./shared";
 
 export function MachineCard({
@@ -72,7 +72,16 @@ export function MachineCard({
     };
   }, [menuOpen, onCloseMenu]);
 
-  const port = m.mode === "ssh" ? m.sshPort : m.vncPort;
+  const sshMode = isSshMode(m.mode);
+  const port = sshMode ? m.sshPort : m.vncPort;
+  const modeLabel =
+    m.mode === "ssh"
+      ? t("card.modeSsh")
+      : m.mode === "ssh-native"
+        ? t("card.modeSshNative")
+        : m.mode === "native"
+          ? t("card.modeNative")
+          : t("card.modeDirect");
 
   return (
     <article className={`machine-card ${opened ? "connected" : ""}`}>
@@ -181,14 +190,14 @@ export function MachineCard({
           {m.group || t("app.ungrouped")}
         </span>
         <span>
-          {m.mode === "ssh" ? <LockKeyhole size={12} /> : <Globe2 size={12} />}
-          {m.mode === "ssh" ? t("card.modeSsh") : t("card.modeDirect")}
+          {sshMode ? <LockKeyhole size={12} /> : <Globe2 size={12} />}
+          {modeLabel}
         </span>
       </div>
 
       <div className="card-footer">
         <span className="card-user">
-          {m.mode === "ssh" ? (
+          {sshMode ? (
             <>
               <span className="user-avatar">
                 {m.username.slice(0, 1).toUpperCase()}

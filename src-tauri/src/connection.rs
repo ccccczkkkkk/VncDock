@@ -95,7 +95,7 @@ pub fn report(app: &AppHandle, id: &str, phase: &str, detail: &str, port: Option
     let _ = app.emit("session", status);
     let _ = app.emit("connection-log", log);
 }
-async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, String> {
+pub(crate) async fn ssh_login(m: &Machine, password: &str, pin: &str) -> Result<SshHandle, String> {
     let observed = Arc::new(Mutex::new(None));
     let handler = HostVerifier {
         expected: Some(pin.into()),

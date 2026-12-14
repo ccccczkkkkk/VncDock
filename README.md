@@ -6,6 +6,7 @@ A lightweight, local-first remote desktop manager for **LAN / Tailscale** enviro
 
 ## Highlights
 
+- **Built-in Native H.264 Streaming (`feat/h264-native`, `v0.6.0-alpha.1`)**: Zero external TigerVNC required in native mode — uses an embedded `openh264` host encoder (direct TCP or over SSH tunnel) and an in-app **WebCodecs `VideoDecoder`** canvas viewer with 100% / fit scaling, fullscreen, and full mouse/keyboard input. Legacy VNC modes remain fully supported.
 - **Zero-friction Linux access**: Connect over SSH with automatic desktop detection (X11 / Wayland), one-click remote `x11vnc`/`wayvnc` installation, and ephemeral one-time VNC passwords.
 - **Built-in Windows Host**: Windows builds include both an embedded TigerVNC Viewer and a built-in Rust VNC Server — double-click `VncDock.exe` to control others or share your own screen.
 - **Native macOS & Linux Host**: Reuses macOS Screen Sharing and Linux X11/Wayland VNC servers with random or fixed passwords.
@@ -63,6 +64,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
   ./scripts/build.sh           # Release
   ./scripts/build.sh --dev     # Dev window
   ```
+- **Testing `feat/h264-native` locally (Windows / macOS / Linux)**:
+  1. Run `.\scripts\build.ps1 -Dev` (Windows) or `./scripts/build.sh --dev` (macOS / Linux) — or omit `-Dev`/`--dev` to build release binaries into `outputs/v<version>/`.
+  2. On the host machine, open **Local Host**, select **H.264 Native Stream**, and click **Start**.
+  3. On the client machine, add a machine with **H.264 Direct** (or **SSH + H.264**) and click **Connect** to open the in-app WebCodecs viewer directly.
 - **Multi-platform CI**: Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build Windows, macOS, and Linux artifacts automatically.
 
 ## License

@@ -121,10 +121,11 @@ impl Machine {
         if self.ssh_port == 0 || self.vnc_port == 0 {
             return Err(i18n::t("port_zero").into());
         }
-        if self.mode != "ssh" && self.mode != "direct" {
+        if !matches!(self.mode.as_str(), "ssh" | "direct" | "native" | "ssh-native") {
             return Err(i18n::t("unsupported_mode").into());
         }
-        if self.mode == "ssh" && (self.username.trim().is_empty() || self.vnc_host.is_empty()) {
+        let is_ssh = matches!(self.mode.as_str(), "ssh" | "ssh-native");
+        if is_ssh && (self.username.trim().is_empty() || self.vnc_host.is_empty()) {
             return Err(i18n::t("ssh_user_vnc_required").into());
         }
         if self.auth != "password" && self.auth != "key" {
@@ -133,7 +134,7 @@ impl Machine {
         if self.vnc_auth != "auto" && self.vnc_auth != "password" {
             return Err(i18n::t("unsupported_vnc_auth").into());
         }
-        if self.auth == "key" && self.mode == "ssh" && self.key_path.is_empty() {
+        if self.auth == "key" && is_ssh && self.key_path.is_empty() {
             return Err(i18n::t("key_path_required").into());
         }
         if self.mode == "ssh"
@@ -180,6 +181,9 @@ pub struct Settings {
 fn default_host_port() -> u16 {
     5900
 }
+fn default_host_protocol() -> String {
+    "h264".into()
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostConfig {
@@ -189,6 +193,8 @@ pub struct HostConfig {
     pub use_fixed_password: bool,
     #[serde(default)]
     pub server_path: String,
+    #[serde(default = "default_host_protocol")]
+    pub protocol: String,
 }
 impl Default for HostConfig {
     fn default() -> Self {
@@ -196,6 +202,7 @@ impl Default for HostConfig {
             port: default_host_port(),
             use_fixed_password: false,
             server_path: String::new(),
+            protocol: default_host_protocol(),
         }
     }
 }
@@ -206,6 +213,9 @@ impl HostConfig {
         }
         if self.server_path.len() > 4096 || self.server_path.contains('\0') {
             return Err(i18n::t("server_path_invalid").into());
+        }
+        if !matches!(self.protocol.as_str(), "h264" | "vnc") {
+            return Err(i18n::t("unsupported_mode").into());
         }
         Ok(())
     }
