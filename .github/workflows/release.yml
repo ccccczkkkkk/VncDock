@@ -70,60 +70,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $viewerPath = $null
-
-          # 1. Try Chocolatey (preinstalled on windows-latest)
-          try {
-            choco install tigervnc-viewer -y --no-progress
-            $candidates = @(
-              "$env:ProgramFiles\TigerVNC\vncviewer.exe",
-              "${env:ProgramFiles(x86)}\TigerVNC\vncviewer.exe"
-            )
-            $chocoLib = "C:\ProgramData\chocolatey\lib\tigervnc-viewer"
-            if (Test-Path -LiteralPath $chocoLib -PathType Container) {
-              $libMatches = Get-ChildItem -LiteralPath $chocoLib -Recurse -File -Filter 'vncviewer*.exe' | Sort-Object Length -Descending
-              foreach ($m in $libMatches) { $candidates += $m.FullName }
-            }
-            foreach ($c in $candidates) {
-              if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c -PathType Leaf)) {
-                $len = (Get-Item -LiteralPath $c).Length
-                if ($len -gt 500000) {
-                  $viewerPath = $c
-                  break
-                }
-              }
-            }
-          } catch {
-            Write-Warning "Chocolatey tigervnc-viewer install failed: $_"
+          choco install tigervnc -y --no-progress
+          $viewer = "$env:ProgramFiles\TigerVNC\vncviewer.exe"
+          if (-not (Test-Path -LiteralPath $viewer -PathType Leaf)) {
+            throw "TigerVNC vncviewer.exe not found at $viewer"
           }
-
-          # 2. Fallback: download standalone vncviewer64-*.exe from TigerVNC GitHub releases
-          if (-not $viewerPath) {
-            try {
-              $headers = @{ 'User-Agent' = 'VncDock-CI' }
-              $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/TigerVNC/tigervnc/releases/latest' -Headers $headers -TimeoutSec 20
-              $asset = $release.assets | Where-Object { $_.name -match '^vncviewer64-.*\.exe$' } | Select-Object -First 1
-              if ($asset) {
-                $dlDir = Join-Path $env:RUNNER_TEMP 'tigervnc'
-                New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
-                $dlFile = Join-Path $dlDir 'vncviewer.exe'
-                Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dlFile -Headers $headers -TimeoutSec 60
-                if ((Test-Path -LiteralPath $dlFile -PathType Leaf) -and ((Get-Item -LiteralPath $dlFile).Length -gt 500000)) {
-                  $viewerPath = $dlFile
-                }
-              }
-            } catch {
-              Write-Warning "GitHub Releases fallback for TigerVNC Viewer failed: $_"
-            }
-          }
-
-          if ($viewerPath) {
-            $sizeMB = [math]::Round(((Get-Item -LiteralPath $viewerPath).Length / 1MB), 2)
-            Write-Host "Embedding TigerVNC Viewer ($sizeMB MB): $viewerPath"
-            "VNCDOCK_EMBED_VIEWER=$viewerPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          } else {
-            Write-Warning "Could not fetch TigerVNC Viewer; VncDock-windows-x64.exe will be built without an embedded viewer."
-          }
+          "VNCDOCK_EMBED_VIEWER=$viewer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build VncDock release binary
         run: npm run tauri build -- --no-bundle
