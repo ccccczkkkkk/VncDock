@@ -121,6 +121,24 @@ pub fn t(key: &str) -> &'static str {
             "VNC サーバーのパスが長すぎるか、無効な文字が含まれています",
             "VNC 서버 경로가 너무 길거나 잘못된 문자가 포함되어 있습니다",
         ),
+        "invalid_dpi_scale_mode" => tr(
+            "不支持的 DPI 缩放模式",
+            "Unsupported DPI scaling mode",
+            "サポートされていない DPI スケーリングモードです",
+            "지원하지 않는 DPI 배율 모드입니다",
+        ),
+        "invalid_encoding" => tr(
+            "不支持的画面编码方式",
+            "Unsupported VNC encoding",
+            "サポートされていない VNC エンコーディングです",
+            "지원하지 않는 VNC 인코딩 방식입니다",
+        ),
+        "invalid_compression_quality" => tr(
+            "压缩级别和画质级别必须在 0–9 之间",
+            "Compression and quality levels must be between 0 and 9",
+            "圧縮レベルと画質レベルは 0〜9 の範囲で指定してください",
+            "압축 및 화질 수준은 0–9 사이여야 합니다",
+        ),
 
         // store.rs
         "viewer_not_found" => tr(

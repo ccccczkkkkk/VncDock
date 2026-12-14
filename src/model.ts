@@ -1,5 +1,57 @@
 import { Lang, translate } from "./i18n";
 
+export type DpiScaleMode = "native" | "system";
+export type VncEncoding = "auto" | "tight" | "zrle" | "hextile" | "raw";
+
+export type DisplayOptions = {
+  dpiScaleMode: DpiScaleMode;
+  remoteResize: boolean;
+  viewOnly: boolean;
+  fullScreen: boolean;
+  encoding: VncEncoding;
+  compressLevel: number;
+  qualityLevel: number;
+};
+
+export const defaultDisplayOptions = (): DisplayOptions => ({
+  dpiScaleMode: "native",
+  remoteResize: false,
+  viewOnly: false,
+  fullScreen: false,
+  encoding: "auto",
+  compressLevel: 2,
+  qualityLevel: 8,
+});
+
+export function normalizeDisplayOptions(
+  d?: Partial<DisplayOptions> | null,
+): DisplayOptions {
+  const base = defaultDisplayOptions();
+  if (!d) return base;
+  const dpiScaleMode: DpiScaleMode =
+    d.dpiScaleMode === "system" ? "system" : "native";
+  const encoding: VncEncoding =
+    d.encoding === "tight" ||
+    d.encoding === "zrle" ||
+    d.encoding === "hextile" ||
+    d.encoding === "raw"
+      ? d.encoding
+      : "auto";
+  const clampLevel = (v: unknown, fallback: number) =>
+    typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 9
+      ? v
+      : fallback;
+  return {
+    dpiScaleMode,
+    remoteResize: typeof d.remoteResize === "boolean" ? d.remoteResize : base.remoteResize,
+    viewOnly: typeof d.viewOnly === "boolean" ? d.viewOnly : base.viewOnly,
+    fullScreen: typeof d.fullScreen === "boolean" ? d.fullScreen : base.fullScreen,
+    encoding,
+    compressLevel: clampLevel(d.compressLevel, base.compressLevel),
+    qualityLevel: clampLevel(d.qualityLevel, base.qualityLevel),
+  };
+}
+
 export type Machine = {
   id: string;
   name: string;
@@ -16,6 +68,7 @@ export type Machine = {
   autoStart: boolean;
   vncAuth: "auto" | "password";
   forceTcp?: boolean;
+  displayOptions?: DisplayOptions;
   display: string;
   xauthority: string;
   remotePasswordFile: string;
@@ -91,6 +144,7 @@ export const newMachine = (lang: Lang = "zh"): Machine => ({
   autoStart: false,
   vncAuth: "auto",
   forceTcp: false,
+  displayOptions: defaultDisplayOptions(),
   display: ":0",
   xauthority: "",
   remotePasswordFile: "~/.vnc/x11vnc.pass",

@@ -7,9 +7,11 @@ import {
 } from "./i18n";
 import {
   buildHostShareSnippet,
+  defaultDisplayOptions,
   defaultHostConfig,
   filterMachines,
   newMachine,
+  normalizeDisplayOptions,
   parseMachineSnippet,
   parseMissingVncTool,
   validateMachine,
@@ -168,5 +170,52 @@ describe("i18n helpers", () => {
     expect(newMachine("en").group).toBe("My Devices");
     expect(newMachine("ja").group).toBe("マイデバイス");
     expect(newMachine("ko").group).toBe("내 기기");
+  });
+});
+
+describe("display options", () => {
+  it("defaults to 100% native DPI scaling and sane TigerVNC values", () => {
+    expect(defaultDisplayOptions()).toEqual({
+      dpiScaleMode: "native",
+      remoteResize: false,
+      viewOnly: false,
+      fullScreen: false,
+      encoding: "auto",
+      compressLevel: 2,
+      qualityLevel: 8,
+    });
+    expect(newMachine().displayOptions).toEqual(defaultDisplayOptions());
+  });
+
+  it("normalizes partial or invalid display options safely", () => {
+    expect(normalizeDisplayOptions(undefined)).toEqual(defaultDisplayOptions());
+    expect(
+      normalizeDisplayOptions({
+        dpiScaleMode: "system",
+        encoding: "tight",
+        compressLevel: 6,
+        qualityLevel: 4,
+        remoteResize: true,
+        viewOnly: true,
+        fullScreen: true,
+      }),
+    ).toEqual({
+      dpiScaleMode: "system",
+      encoding: "tight",
+      compressLevel: 6,
+      qualityLevel: 4,
+      remoteResize: true,
+      viewOnly: true,
+      fullScreen: true,
+    });
+    expect(
+      normalizeDisplayOptions({
+        compressLevel: 99,
+        qualityLevel: -1,
+      }),
+    ).toMatchObject({
+      compressLevel: 2,
+      qualityLevel: 8,
+    });
   });
 });

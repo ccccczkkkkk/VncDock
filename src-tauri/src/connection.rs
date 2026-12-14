@@ -505,6 +505,50 @@ pub async fn run(
     drop(_password_file);
     report(&app, &m.id, end.0, &end.1, None);
 }
+pub fn build_viewer_args(
+    m: &Machine,
+    password_file: Option<&std::path::Path>,
+    address: &str,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    let d = &m.display_options;
+    args.push(if d.remote_resize {
+        "-RemoteResize=1".into()
+    } else {
+        "-RemoteResize=0".into()
+    });
+    if d.view_only {
+        args.push("-ViewOnly=1".into());
+    }
+    if d.full_screen {
+        args.push("-FullScreen=1".into());
+    }
+    if d.encoding != "auto" {
+        let enc_name = match d.encoding.as_str() {
+            "tight" => "Tight",
+            "zrle" => "ZRLE",
+            "hextile" => "Hextile",
+            "raw" => "Raw",
+            _ => "Tight",
+        };
+        args.push("-AutoSelect=0".into());
+        args.push(format!("-PreferredEncoding={enc_name}").into());
+        args.push(format!("-CompressLevel={}", d.compress_level.min(9)).into());
+        args.push(format!("-QualityLevel={}", d.quality_level.min(9)).into());
+    } else if m.force_tcp {
+        args.push("-AutoSelect=0".into());
+        args.push("-PreferredEncoding=Tight".into());
+        args.push("-CompressLevel=6".into());
+        args.push("-QualityLevel=5".into());
+    }
+    if let Some(pf) = password_file {
+        args.push("-PasswordFile".into());
+        args.push(pf.as_os_str().to_os_string());
+    }
+    args.push(address.into());
+    args
+}
+
 type Prepared = (
     tokio::process::Child,
     Option<Arc<SshHandle>>,
@@ -677,20 +721,16 @@ async fn prepare(
         store::save_password(&m.id, "vnc", &secrets.vnc)?;
     }
     let mut command = tokio::process::Command::new(viewer);
-    command.arg("-RemoteResize=0");
-    if m.force_tcp {
-        command.args([
-            "-AutoSelect=0",
-            "-PreferredEncoding=Tight",
-            "-CompressLevel=6",
-            "-QualityLevel=5",
-        ]);
-    }
-    if let Some(f) = &password_file {
-        command.arg("-PasswordFile").arg(&f.path);
+    #[cfg(target_os = "windows")]
+    if m.display_options.dpi_scale_mode == "native" {
+        command.env("__COMPAT_LAYER", "HIGHDPIAWARE");
     }
     command
-        .arg(&address)
+        .args(build_viewer_args(
+            m,
+            password_file.as_ref().map(|f| f.path.as_path()),
+            &address,
+        ))
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -883,6 +923,61 @@ mod tests {
         assert_eq!(
             extract_remote_error("failed", other),
             "failed：permission denied"
+        );
+    }
+    #[test]
+    fn build_viewer_args_applies_display_options_and_force_tcp() {
+        let mut m = test_machine();
+        let default_args: Vec<String> = build_viewer_args(&m, None, "127.0.0.1::5900")
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(default_args, vec!["-RemoteResize=0", "127.0.0.1::5900"]);
+
+        // force_tcp fallback when encoding is auto
+        m.force_tcp = true;
+        let tcp_args: Vec<String> = build_viewer_args(&m, None, "127.0.0.1::5900")
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            tcp_args,
+            vec![
+                "-RemoteResize=0",
+                "-AutoSelect=0",
+                "-PreferredEncoding=Tight",
+                "-CompressLevel=6",
+                "-QualityLevel=5",
+                "127.0.0.1::5900",
+            ]
+        );
+
+        // Explicit display options override force_tcp encoding
+        m.display_options.remote_resize = true;
+        m.display_options.view_only = true;
+        m.display_options.full_screen = true;
+        m.display_options.encoding = "zrle".into();
+        m.display_options.compress_level = 4;
+        m.display_options.quality_level = 9;
+        let custom_args: Vec<String> =
+            build_viewer_args(&m, Some(std::path::Path::new("/tmp/pw")), "10.0.0.2::5901")
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+        assert_eq!(
+            custom_args,
+            vec![
+                "-RemoteResize=1",
+                "-ViewOnly=1",
+                "-FullScreen=1",
+                "-AutoSelect=0",
+                "-PreferredEncoding=ZRLE",
+                "-CompressLevel=4",
+                "-QualityLevel=9",
+                "-PasswordFile",
+                "/tmp/pw",
+                "10.0.0.2::5901",
+            ]
         );
     }
     #[tokio::test]

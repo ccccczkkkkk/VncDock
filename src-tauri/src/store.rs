@@ -2,8 +2,23 @@ use crate::{i18n, model::*};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
+#[cfg(any(target_os = "macos", test))]
+use std::{collections::HashMap, sync::Mutex};
 use tauri::{AppHandle, Manager};
+
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(any(target_os = "macos", test))]
+static VAULT_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn init_data_dir(app: &AppHandle) {
+    if let Ok(cfg_path) = config_path(app) {
+        if let Some(dir) = cfg_path.parent() {
+            let _ = DATA_DIR.set(dir.to_path_buf());
+        }
+    }
+}
 
 include!(concat!(env!("OUT_DIR"), "/embedded_viewer.rs"));
 
@@ -120,26 +135,148 @@ pub fn write(app: &AppHandle, c: &Config) -> Result<(), String> {
         .map_err(|e| i18n::tf("config_save_err", &[("e", &e.to_string())]))?;
     Ok(())
 }
+#[cfg(any(target_os = "macos", test))]
+fn vault_read_map(path: &Path) -> Result<HashMap<String, String>, String> {
+    if !path.exists() {
+        return Ok(HashMap::new());
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|e| i18n::tf("keyring_read_err", &[("e", &e.to_string())]))?;
+    if text.trim().is_empty() {
+        return Ok(HashMap::new());
+    }
+    serde_json::from_str(&text)
+        .map_err(|e| i18n::tf("keyring_read_err", &[("e", &e.to_string())]))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn vault_write_map(path: &Path, map: &HashMap<String, String>) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| i18n::tf("keyring_save_err", &[("e", "invalid vault path")]))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let bytes = serde_json::to_vec_pretty(map)
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600))
+            .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    }
+    use std::io::Write;
+    tmp.write_all(&bytes)
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    tmp.persist(path)
+        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn vault_get(path: &Path, id: &str, kind: &str) -> Result<Option<String>, String> {
+    let _g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let map = vault_read_map(path)?;
+    Ok(map.get(&format!("{id}:{kind}")).cloned())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn vault_set(path: &Path, id: &str, kind: &str, s: &str) -> Result<(), String> {
+    let _g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = vault_read_map(path)?;
+    map.insert(format!("{id}:{kind}"), s.to_string());
+    vault_write_map(path, &map)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn vault_delete(path: &Path, id: &str, kind: &str) -> Result<(), String> {
+    let _g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = vault_read_map(path)?;
+    if map.remove(&format!("{id}:{kind}")).is_some() {
+        vault_write_map(path, &map)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_vault_path() -> Result<PathBuf, String> {
+    let dir = if let Some(d) = DATA_DIR.get() {
+        d.clone()
+    } else if let Some(p) = std::env::var("VNCDOCK_DATA_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(p)
+    } else if let Some(p) = std::env::var("DESKLINK_DATA_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(p)
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("local.vncdock.app")
+    } else {
+        return Err(i18n::tf("keyring_unavailable", &[("e", "HOME not set")]));
+    };
+    Ok(dir.join("credentials.json"))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn credential(id: &str, kind: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new("local.vncdock.app", &format!("{id}:{kind}"))
         .map_err(|e| i18n::tf("keyring_unavailable", &[("e", &e.to_string())]))
 }
+
 pub fn password(id: &str, kind: &str) -> Result<Option<String>, String> {
-    match credential(id, kind)?.get_password() {
-        Ok(s) => Ok(Some(s)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(i18n::tf("keyring_read_err", &[("e", &e.to_string())])),
+    #[cfg(target_os = "macos")]
+    {
+        vault_get(&macos_vault_path()?, id, kind)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match credential(id, kind)?.get_password() {
+            Ok(s) => Ok(Some(s)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(i18n::tf("keyring_read_err", &[("e", &e.to_string())])),
+        }
     }
 }
+
 pub fn save_password(id: &str, kind: &str, s: &str) -> Result<(), String> {
-    credential(id, kind)?
-        .set_password(s)
-        .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))
+    #[cfg(target_os = "macos")]
+    {
+        vault_set(&macos_vault_path()?, id, kind, s)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        credential(id, kind)?
+            .set_password(s)
+            .map_err(|e| i18n::tf("keyring_save_err", &[("e", &e.to_string())]))
+    }
 }
+
 pub fn forget_one(id: &str, kind: &str) -> Result<(), String> {
-    match credential(id, kind)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
+    #[cfg(target_os = "macos")]
+    {
+        vault_delete(&macos_vault_path()?, id, kind)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match credential(id, kind)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 pub fn forget(id: &str) -> Result<(), String> {
@@ -419,6 +556,35 @@ mod tests {
         collect_macos_vendor_candidates(dir.path(), &mut candidates);
         let found = candidates.into_iter().find(|p| p.is_file()).unwrap();
         assert_eq!(found, new_bin);
+    }
+    #[test]
+    fn file_credential_vault_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        assert!(vault_get(&path, "m1", "ssh").unwrap().is_none());
+        vault_set(&path, "m1", "ssh", "secret-ssh").unwrap();
+        vault_set(&path, "m1", "vnc", "vnc12345").unwrap();
+        assert_eq!(
+            vault_get(&path, "m1", "ssh").unwrap().as_deref(),
+            Some("secret-ssh")
+        );
+        assert_eq!(
+            vault_get(&path, "m1", "vnc").unwrap().as_deref(),
+            Some("vnc12345")
+        );
+        vault_set(&path, "m1", "ssh", "updated").unwrap();
+        assert_eq!(
+            vault_get(&path, "m1", "ssh").unwrap().as_deref(),
+            Some("updated")
+        );
+        vault_delete(&path, "m1", "ssh").unwrap();
+        assert!(vault_get(&path, "m1", "ssh").unwrap().is_none());
+        assert_eq!(
+            vault_get(&path, "m1", "vnc").unwrap().as_deref(),
+            Some("vnc12345")
+        );
+        // Deleting a non-existent key is a clean no-op
+        vault_delete(&path, "m1", "ssh").unwrap();
     }
 }
 

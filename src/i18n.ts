@@ -255,6 +255,28 @@ const zh = {
   "editor.resetHostTrustDone": "已重置主机指纹信任",
   "editor.clearedSsh": "已清除 SSH 密码",
   "editor.clearedVnc": "已清除 VNC 密码",
+  "editor.tabBasic": "基本配置",
+  "editor.tabDisplay": "画面设置",
+  "editor.displayDpiLabel": "缩放模式（DPI）",
+  "editor.displayDpiNative": "100% 原始像素（默认）",
+  "editor.displayDpiSystem": "跟随系统缩放",
+  "editor.displayDpiHint":
+    "原始像素可避免高分屏缩放发虚（Windows 下自动启用高 DPI 感知）。",
+  "editor.displayEncodingLabel": "画面编码",
+  "editor.displayEncodingAuto": "自动（默认）",
+  "editor.displayCompressLabel": "压缩级别（0–9）",
+  "editor.displayQualityLabel": "画质级别（0–9）",
+  "editor.displayEncodingAutoHint":
+    "当前为自动编码；选择手动编码后，以上压缩与画质级别将生效。",
+  "editor.displayRemoteResizeTitle": "允许远端自适应窗口分辨率",
+  "editor.displayRemoteResizeDesc":
+    "调整 Viewer 窗口大小时请求远端桌面同步调整分辨率。",
+  "editor.displayViewOnlyTitle": "只读模式",
+  "editor.displayViewOnlyDesc": "仅观看远端画面，禁止发送鼠标与键盘输入。",
+  "editor.displayFullScreenTitle": "启动时全屏",
+  "editor.displayFullScreenDesc":
+    "连接建立后以全屏模式打开 Viewer（按 F8 可呼出菜单）。",
+  "editor.displayReset": "恢复默认",
 
   // Connect Modal
   "connect.titleFingerprint": "确认 SSH 主机指纹",
@@ -578,6 +600,29 @@ const en: Record<MessageKey, string> = {
   "editor.resetHostTrustDone": "Host fingerprint trust reset",
   "editor.clearedSsh": "SSH password cleared",
   "editor.clearedVnc": "VNC password cleared",
+  "editor.tabBasic": "General",
+  "editor.tabDisplay": "Display",
+  "editor.displayDpiLabel": "DPI Scaling",
+  "editor.displayDpiNative": "100% Native Pixels (Default)",
+  "editor.displayDpiSystem": "Follow System Scaling",
+  "editor.displayDpiHint":
+    "Prevents blurry HiDPI scaling (enables high-DPI awareness on Windows).",
+  "editor.displayEncodingLabel": "Encoding",
+  "editor.displayEncodingAuto": "Auto (Default)",
+  "editor.displayCompressLabel": "Compression Level (0–9)",
+  "editor.displayQualityLabel": "Quality Level (0–9)",
+  "editor.displayEncodingAutoHint":
+    "Auto encoding is active; compression and quality levels apply when a manual encoding is selected.",
+  "editor.displayRemoteResizeTitle": "Allow remote resolution resize",
+  "editor.displayRemoteResizeDesc":
+    "Resizing the Viewer window asks the remote desktop to resize accordingly.",
+  "editor.displayViewOnlyTitle": "View-only mode",
+  "editor.displayViewOnlyDesc":
+    "Watch the remote screen without sending mouse or keyboard input.",
+  "editor.displayFullScreenTitle": "Start in full screen",
+  "editor.displayFullScreenDesc":
+    "Open the Viewer in full screen on connect (press F8 for menu).",
+  "editor.displayReset": "Reset to Defaults",
 
   // Connect Modal
   "connect.titleFingerprint": "Verify SSH Host Fingerprint",
@@ -907,6 +952,29 @@ const ja: Record<MessageKey, string> = {
   "editor.resetHostTrustDone": "ホスト指紋の信頼をリセットしました",
   "editor.clearedSsh": "SSH パスワードを削除しました",
   "editor.clearedVnc": "VNC パスワードを削除しました",
+  "editor.tabBasic": "基本設定",
+  "editor.tabDisplay": "画面設定",
+  "editor.displayDpiLabel": "スケーリング（DPI）",
+  "editor.displayDpiNative": "100% 等倍ピクセル（既定）",
+  "editor.displayDpiSystem": "システム倍率に従う",
+  "editor.displayDpiHint":
+    "高 DPI 環境でのぼやけを防ぎます（Windows で高 DPI 対応を有効化）。",
+  "editor.displayEncodingLabel": "画面エンコード",
+  "editor.displayEncodingAuto": "自動（既定）",
+  "editor.displayCompressLabel": "圧縮レベル（0–9）",
+  "editor.displayQualityLabel": "画質レベル（0–9）",
+  "editor.displayEncodingAutoHint":
+    "自動エンコードが有効です。手動エンコード選択時に圧縮・画質レベルが適用されます。",
+  "editor.displayRemoteResizeTitle": "リモート解像度の自動調整を許可",
+  "editor.displayRemoteResizeDesc":
+    "Viewer ウィンドウのサイズ変更に合わせてリモート解像度を調整します。",
+  "editor.displayViewOnlyTitle": "表示専用モード",
+  "editor.displayViewOnlyDesc":
+    "画面の閲覧のみ行い、マウスやキーボード入力を送信しません。",
+  "editor.displayFullScreenTitle": "フルスクリーンで起動",
+  "editor.displayFullScreenDesc":
+    "接続時にフルスクリーンで開きます（F8 キーでメニュー表示）。",
+  "editor.displayReset": "既定値に戻す",
 
   // Connect Modal
   "connect.titleFingerprint": "SSH ホスト指紋の確認",
@@ -1236,6 +1304,29 @@ const ko: Record<MessageKey, string> = {
   "editor.resetHostTrustDone": "호스트 지문 신뢰가 초기화되었습니다",
   "editor.clearedSsh": "SSH 비밀번호가 삭제되었습니다",
   "editor.clearedVnc": "VNC 비밀번호가 삭제되었습니다",
+  "editor.tabBasic": "기본 설정",
+  "editor.tabDisplay": "화면 설정",
+  "editor.displayDpiLabel": "배율 모드 (DPI)",
+  "editor.displayDpiNative": "100% 원본 픽셀 (기본값)",
+  "editor.displayDpiSystem": "시스템 배율 따름",
+  "editor.displayDpiHint":
+    "고해상도 화면 흐림을 방지합니다 (Windows에서 고 DPI 인식 자동 활성화).",
+  "editor.displayEncodingLabel": "화면 인코딩",
+  "editor.displayEncodingAuto": "자동 (기본값)",
+  "editor.displayCompressLabel": "압축 수준 (0–9)",
+  "editor.displayQualityLabel": "화질 수준 (0–9)",
+  "editor.displayEncodingAutoHint":
+    "자동 인코딩이 활성화되어 있습니다. 수동 인코딩 선택 시 압축 및 화질 수준이 적용됩니다.",
+  "editor.displayRemoteResizeTitle": "원격 창 해상도 자동 조정 허용",
+  "editor.displayRemoteResizeDesc":
+    "Viewer 창 크기를 조절하면 원격 데스크톱 해상도도 함께 조정합니다.",
+  "editor.displayViewOnlyTitle": "보기 전용 모드",
+  "editor.displayViewOnlyDesc":
+    "화면만 시청하며 마우스 및 키보드 입력을 전송하지 않습니다.",
+  "editor.displayFullScreenTitle": "전체 화면으로 시작",
+  "editor.displayFullScreenDesc":
+    "연결 시 전체 화면으로 Viewer를 엽니다 (F8 키로 메뉴 호출).",
+  "editor.displayReset": "기본값 복원",
 
   // Connect Modal
   "connect.titleFingerprint": "SSH 호스트 지문 확인",

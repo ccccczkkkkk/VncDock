@@ -5,6 +5,67 @@ use std::collections::HashMap;
 fn default_vnc_auth() -> String {
     "auto".into()
 }
+fn default_dpi_scale_mode() -> String {
+    "native".into()
+}
+fn default_encoding() -> String {
+    "auto".into()
+}
+fn default_compress_level() -> u8 {
+    2
+}
+fn default_quality_level() -> u8 {
+    8
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayOptions {
+    #[serde(default = "default_dpi_scale_mode")]
+    pub dpi_scale_mode: String,
+    #[serde(default)]
+    pub remote_resize: bool,
+    #[serde(default)]
+    pub view_only: bool,
+    #[serde(default)]
+    pub full_screen: bool,
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
+    #[serde(default = "default_compress_level")]
+    pub compress_level: u8,
+    #[serde(default = "default_quality_level")]
+    pub quality_level: u8,
+}
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self {
+            dpi_scale_mode: default_dpi_scale_mode(),
+            remote_resize: false,
+            view_only: false,
+            full_screen: false,
+            encoding: default_encoding(),
+            compress_level: default_compress_level(),
+            quality_level: default_quality_level(),
+        }
+    }
+}
+impl DisplayOptions {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.dpi_scale_mode.as_str(), "native" | "system") {
+            return Err(i18n::t("invalid_dpi_scale_mode").into());
+        }
+        if !matches!(
+            self.encoding.as_str(),
+            "auto" | "tight" | "zrle" | "hextile" | "raw"
+        ) {
+            return Err(i18n::t("invalid_encoding").into());
+        }
+        if self.compress_level > 9 || self.quality_level > 9 {
+            return Err(i18n::t("invalid_compression_quality").into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +87,8 @@ pub struct Machine {
     pub vnc_auth: String,
     #[serde(default)]
     pub force_tcp: bool,
+    #[serde(default)]
+    pub display_options: DisplayOptions,
     pub display: String,
     pub xauthority: String,
     pub remote_password_file: String,
@@ -97,6 +160,7 @@ impl Machine {
                 return Err(i18n::t("field_too_long").into());
             }
         }
+        self.display_options.validate()?;
         Ok(())
     }
     pub fn host_key(&self) -> String {
@@ -232,6 +296,7 @@ pub fn test_machine() -> Machine {
         auto_start: true,
         vnc_auth: "auto".into(),
         force_tcp: false,
+        display_options: DisplayOptions::default(),
         display: ":0".into(),
         xauthority: "/run/user/1000/gdm/Xauthority".into(),
         remote_password_file: "~/.vnc/x11vnc.pass".into(),
@@ -277,5 +342,32 @@ mod tests {
         bad.port = 5901;
         bad.server_path = "a\0b".into();
         assert!(bad.validate().is_err());
+    }
+    #[test]
+    fn display_options_defaults_and_validates() {
+        let d = DisplayOptions::default();
+        assert_eq!(d.dpi_scale_mode, "native");
+        assert!(!d.remote_resize);
+        assert!(!d.view_only);
+        assert!(!d.full_screen);
+        assert_eq!(d.encoding, "auto");
+        assert_eq!(d.compress_level, 2);
+        assert_eq!(d.quality_level, 8);
+        assert!(d.validate().is_ok());
+
+        let mut bad = d.clone();
+        bad.dpi_scale_mode = "invalid".into();
+        assert!(bad.validate().is_err());
+        bad.dpi_scale_mode = "system".into();
+        bad.encoding = "jpeg".into();
+        assert!(bad.validate().is_err());
+        bad.encoding = "tight".into();
+        bad.compress_level = 10;
+        assert!(bad.validate().is_err());
+        bad.compress_level = 9;
+        bad.quality_level = 10;
+        assert!(bad.validate().is_err());
+        bad.quality_level = 0;
+        assert!(bad.validate().is_ok());
     }
 }

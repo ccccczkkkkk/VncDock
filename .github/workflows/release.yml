@@ -90,12 +90,27 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
           Set-Content -LiteralPath "release-artifacts/SHA256SUMS-windows-x64.txt" -Value "$hash  VncDock-windows-x64.exe" -Encoding ASCII
 
-      - name: Install TigerVNC Viewer for bundling (macOS)
+      - name: Fetch TigerVNC Viewer for bundling (macOS)
         if: runner.os == 'macOS'
         run: |
-          if ! brew install --cask tigervnc-viewer; then
-            echo "::warning::Failed to install tigervnc-viewer via Homebrew; macOS archive will be packaged without bundled TigerVNC Viewer."
+          curl -fL --retry 3 -A "curl/8.0" \
+            "https://sourceforge.net/projects/tigervnc/files/stable/1.16.2/TigerVNC-1.16.2.dmg/download" \
+            -o /tmp/TigerVNC.dmg
+          hdiutil attach /tmp/TigerVNC.dmg -nobrowse -readonly -mountpoint /tmp/tigervnc-mnt
+          mkdir -p release-artifacts/vendor/tigervnc
+          shopt -s nullglob
+          mounted_apps=(/tmp/tigervnc-mnt/TigerVNC\ Viewer*.app)
+          shopt -u nullglob
+          if [ "${#mounted_apps[@]}" -eq 0 ]; then
+            hdiutil detach /tmp/tigervnc-mnt || true
+            rm -f /tmp/TigerVNC.dmg
+            echo "TigerVNC Viewer.app not found inside mounted TigerVNC DMG" >&2
+            exit 1
           fi
+          ditto "${mounted_apps[0]}" "release-artifacts/vendor/tigervnc/TigerVNC Viewer.app"
+          hdiutil detach /tmp/tigervnc-mnt || true
+          rm -f /tmp/TigerVNC.dmg
+          test -x "release-artifacts/vendor/tigervnc/TigerVNC Viewer.app/Contents/MacOS/TigerVNC Viewer"
 
       - name: Package macOS artifact
         if: runner.os == 'macOS'
@@ -103,24 +118,8 @@ jobs:
           mkdir -p release-artifacts
           cp src-tauri/target/release/vncdock release-artifacts/VncDock
           chmod +x release-artifacts/VncDock
-
-          shopt -s nullglob
-          tigervnc_apps=(/Applications/TigerVNC\ Viewer*.app)
-          shopt -u nullglob
-
-          archive_items=(VncDock)
-          if [ "${#tigervnc_apps[@]}" -gt 0 ]; then
-            app_src="${tigervnc_apps[0]}"
-            app_name="$(basename "$app_src")"
-            mkdir -p release-artifacts/vendor/tigervnc
-            ditto "$app_src" "release-artifacts/vendor/tigervnc/$app_name"
-            archive_items+=(vendor)
-            echo "Bundled macOS TigerVNC Viewer: $app_name"
-          else
-            echo "::warning::No /Applications/TigerVNC Viewer*.app found; packaging VncDock without bundled viewer."
-          fi
-
-          tar -czf release-artifacts/VncDock-macos.tar.gz -C release-artifacts "${archive_items[@]}"
+          test -x "release-artifacts/vendor/tigervnc/TigerVNC Viewer.app/Contents/MacOS/TigerVNC Viewer"
+          tar -czf release-artifacts/VncDock-macos.tar.gz -C release-artifacts VncDock vendor
           rm -rf release-artifacts/VncDock release-artifacts/vendor
           (cd release-artifacts && shasum -a 256 VncDock-macos.tar.gz > SHA256SUMS-macos.txt)
 
