@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Clipboard,
   LoaderCircle,
   Maximize2,
   Minimize2,
@@ -14,6 +15,7 @@ import {
   decodeServerMessage,
   domButtonsToProtocolMask,
   domKeyToX11Keysym,
+  encodeClipboardText,
   encodeKeyEvent,
   encodePointerEvent,
   encodeRequestKeyframe,
@@ -33,8 +35,12 @@ export function StreamViewer({
   const displayOpts = normalizeDisplayOptions(machine.displayOptions);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const lastMoveAtRef = useRef(0);
+  const wheelAccumRef = useRef(0);
+  const lastClipboardRef = useRef("");
   const dimsRef = useRef({
     width: stream.width || 1280,
     height: stream.height || 720,
@@ -198,6 +204,14 @@ export function StreamViewer({
         return;
       }
 
+      if (msg.type === "clipboard") {
+        if (msg.text && msg.text !== lastClipboardRef.current) {
+          lastClipboardRef.current = msg.text;
+          navigator.clipboard?.writeText(msg.text).catch(() => {});
+        }
+        return;
+      }
+
       if (msg.type === "frame") {
         if (!gotKeyframe) {
           if (!msg.keyframe) return;
@@ -264,6 +278,70 @@ export function StreamViewer({
     };
   }, [stream.wsUrl]);
 
+  async function pushLocalClipboard(force = false) {
+    if (displayOpts.viewOnly) return;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      const text = await navigator.clipboard?.readText();
+      if (!text) return;
+      if (force || text !== lastClipboardRef.current) {
+        lastClipboardRef.current = text;
+        ws.send(encodeClipboardText(text));
+      }
+    } catch {
+      // Clipboard read may be denied when unfocused
+    }
+  }
+
+  // Sync local clipboard when viewer regains focus
+  useEffect(() => {
+    const onFocus = () => {
+      void pushLocalClipboard(false);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [displayOpts.viewOnly]);
+
+  // Non-passive wheel listener to prevent macOS/Windows/Linux local container scroll & rubber-banding
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (displayOpts.viewOnly) return;
+      const ws = wsRef.current;
+      const canvas = canvasRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      // Normalize deltaMode (0 = px, 1 = lines, 2 = pages) and accumulate small trackpad deltas
+      const dy =
+        e.deltaMode === 1
+          ? e.deltaY * 16
+          : e.deltaMode === 2
+            ? e.deltaY * 120
+            : e.deltaY;
+      wheelAccumRef.current += dy;
+      const threshold = 14;
+      if (Math.abs(wheelAccumRef.current) < threshold) return;
+
+      const steps = Math.trunc(wheelAccumRef.current / threshold);
+      wheelAccumRef.current -= steps * threshold;
+      const wheel = steps < 0 ? 120 : -120;
+      const rx = ((e.clientX - rect.left) / rect.width) * dimsRef.current.width;
+      const ry = ((e.clientY - rect.top) / rect.height) * dimsRef.current.height;
+      const mask = domButtonsToProtocolMask(e.buttons);
+      ws.send(encodePointerEvent(mask, rx, ry, wheel));
+    };
+
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, [displayOpts.viewOnly]);
+
   // Keyboard capture
   useEffect(() => {
     if (displayOpts.viewOnly) return;
@@ -275,6 +353,14 @@ export function StreamViewer({
       if (keysym === null) return;
       e.preventDefault();
       e.stopPropagation();
+      if (down && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        void pushLocalClipboard(false).finally(() => {
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(encodeKeyEvent(true, keysym));
+          }
+        });
+        return;
+      }
       ws.send(encodeKeyEvent(down, keysym));
     };
 
@@ -294,8 +380,14 @@ export function StreamViewer({
     clientY: number,
     buttons: number,
     wheel = 0,
+    throttleMove = false,
   ) {
     if (displayOpts.viewOnly) return;
+    if (throttleMove) {
+      const now = performance.now();
+      if (now - lastMoveAtRef.current < 16) return;
+      lastMoveAtRef.current = now;
+    }
     const ws = wsRef.current;
     const canvas = canvasRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN || !canvas) return;
@@ -370,6 +462,16 @@ export function StreamViewer({
               ? t("stream.exitFullscreen")
               : t("stream.fullscreen")}
           </button>
+          {!displayOpts.viewOnly && (
+            <button
+              type="button"
+              className="stream-btn"
+              onClick={() => void pushLocalClipboard(true)}
+            >
+              <Clipboard size={14} />
+              {t("stream.syncClipboard")}
+            </button>
+          )}
           <button
             type="button"
             className="stream-btn"
@@ -389,7 +491,7 @@ export function StreamViewer({
         </div>
       </header>
 
-      <div className={`stream-stage ${scaleMode}`}>
+      <div className={`stream-stage ${scaleMode}`} ref={stageRef}>
         <canvas
           ref={canvasRef}
           className={`stream-canvas ${scaleMode}`}
@@ -397,7 +499,9 @@ export function StreamViewer({
           width={dims.width}
           height={dims.height}
           onContextMenu={(e) => e.preventDefault()}
-          onMouseMove={(e) => sendPointer(e.clientX, e.clientY, e.buttons)}
+          onMouseMove={(e) =>
+            sendPointer(e.clientX, e.clientY, e.buttons, 0, true)
+          }
           onMouseDown={(e) => {
             e.preventDefault();
             sendPointer(e.clientX, e.clientY, e.buttons);
@@ -405,13 +509,6 @@ export function StreamViewer({
           onMouseUp={(e) => {
             e.preventDefault();
             sendPointer(e.clientX, e.clientY, e.buttons);
-          }}
-          onWheel={(e) => {
-            e.preventDefault();
-            const wheel = e.deltaY < 0 ? 120 : e.deltaY > 0 ? -120 : 0;
-            if (wheel !== 0) {
-              sendPointer(e.clientX, e.clientY, e.buttons, wheel);
-            }
           }}
         />
 

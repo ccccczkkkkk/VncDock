@@ -1694,6 +1694,7 @@ main {
   display: flex;
   flex-direction: column;
   color: #e8eff3;
+  overscroll-behavior: none;
 }
 
 .stream-toolbar {
@@ -1803,6 +1804,8 @@ main {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
 }
 
 .stream-stage.native {

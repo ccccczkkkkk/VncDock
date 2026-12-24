@@ -1,6 +1,6 @@
 [package]
 name = "vncdock"
-version = "0.6.0-alpha.3"
+version = "0.6.0-alpha.4"
 license = "GPL-2.0-or-later"
 description = "Local remote desktop connection manager"
 edition = "2021"

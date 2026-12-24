@@ -13,6 +13,9 @@ pub const MSG_POINTER_EVENT: u8 = 0x10;
 pub const MSG_KEY_EVENT: u8 = 0x11;
 pub const MSG_REQUEST_KEYFRAME: u8 = 0x12;
 pub const MSG_SET_STREAM_CONFIG: u8 = 0x13;
+pub const MSG_CLIPBOARD_TEXT: u8 = 0x14;
+pub const MSG_PING: u8 = 0x15;
+pub const MSG_PONG: u8 = 0x16;
 
 pub const FLAG_KEYFRAME: u8 = 0x01;
 
@@ -50,6 +53,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     if !payload.is_empty() {
         w.write_all(payload).await.map_err(|e| e.to_string())?;
     }
+    w.flush().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 

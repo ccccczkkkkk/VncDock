@@ -6,6 +6,7 @@ export const MSG_POINTER_EVENT = 0x10;
 export const MSG_KEY_EVENT = 0x11;
 export const MSG_REQUEST_KEYFRAME = 0x12;
 export const MSG_SET_STREAM_CONFIG = 0x13;
+export const MSG_CLIPBOARD_TEXT = 0x14;
 
 export type ServerHello = {
   width: number;
@@ -24,7 +25,8 @@ export type DecodedServerMessage =
       height: number;
       data: Uint8Array;
     }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | { type: "clipboard"; text: string };
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
@@ -61,6 +63,11 @@ export function decodeServerMessage(
   if (msgType === MSG_ERROR) {
     const message = textDecoder.decode(new Uint8Array(buf, 1));
     return { type: "error", message };
+  }
+
+  if (msgType === MSG_CLIPBOARD_TEXT) {
+    const text = textDecoder.decode(new Uint8Array(buf, 1));
+    return { type: "clipboard", text };
   }
 
   return null;
@@ -102,6 +109,14 @@ export function encodeSetStreamConfig(
   const payload = textEncoder.encode(JSON.stringify({ fps, bitrateKbps }));
   const out = new Uint8Array(1 + payload.byteLength);
   out[0] = MSG_SET_STREAM_CONFIG;
+  out.set(payload, 1);
+  return out;
+}
+
+export function encodeClipboardText(text: string): Uint8Array {
+  const payload = textEncoder.encode(text);
+  const out = new Uint8Array(1 + payload.byteLength);
+  out[0] = MSG_CLIPBOARD_TEXT;
   out.set(payload, 1);
   return out;
 }

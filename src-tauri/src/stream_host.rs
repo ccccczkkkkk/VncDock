@@ -1,8 +1,9 @@
 use crate::{
-    i18n,
+    clipboard, i18n,
     stream_proto::{
-        self, ServerHello, StreamConfigUpdate, MSG_ERROR, MSG_KEY_EVENT, MSG_POINTER_EVENT,
-        MSG_REQUEST_KEYFRAME, MSG_SERVER_HELLO, MSG_SET_STREAM_CONFIG, MSG_VIDEO_FRAME,
+        self, ServerHello, StreamConfigUpdate, MSG_CLIPBOARD_TEXT, MSG_ERROR, MSG_KEY_EVENT,
+        MSG_PING, MSG_POINTER_EVENT, MSG_PONG, MSG_REQUEST_KEYFRAME, MSG_SERVER_HELLO,
+        MSG_SET_STREAM_CONFIG, MSG_VIDEO_FRAME,
     },
     win_vnc::{Frame, ScreenBackend},
 };
@@ -145,9 +146,13 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static
     let mut prev_bgra: Option<Vec<u8>> = None;
     let mut yuv_buf: Vec<u8> = Vec::new();
     let mut enc_dims: (usize, usize) = (0, 0);
+    let mut consecutive_capture_errs: u8 = 0;
+    let mut last_clipboard: Option<String> = clipboard::get_text();
     let started = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis((1000 / fps.max(1) as u64).max(16)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut clip_tick = tokio::time::interval(Duration::from_millis(750));
+    clip_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let res: Result<(), String> = loop {
         tokio::select! {
@@ -156,12 +161,29 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static
                     break Ok(());
                 }
             }
+            _ = clip_tick.tick() => {
+                if let Some(text) = clipboard::get_text() {
+                    if !text.is_empty() && last_clipboard.as_deref() != Some(text.as_str()) {
+                        last_clipboard = Some(text.clone());
+                        if let Err(e) = stream_proto::write_frame(&mut writer, MSG_CLIPBOARD_TEXT, text.as_bytes()).await {
+                            break Err(e);
+                        }
+                    }
+                }
+            }
             _ = tick.tick() => {
                 let frame = match backend.capture() {
-                    Ok(f) => f,
+                    Ok(f) => {
+                        consecutive_capture_errs = 0;
+                        f
+                    }
                     Err(e) => {
-                        let _ = stream_proto::write_frame(&mut writer, MSG_ERROR, e.as_bytes()).await;
-                        break Ok(());
+                        consecutive_capture_errs = consecutive_capture_errs.saturating_add(1);
+                        if consecutive_capture_errs >= 5 {
+                            let _ = stream_proto::write_frame(&mut writer, MSG_ERROR, e.as_bytes()).await;
+                            break Ok(());
+                        }
+                        continue;
                     }
                 };
                 screen_w = frame.width;
@@ -186,7 +208,10 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static
                 if enc_dims != (ew, eh) {
                     encoder = match build_encoder(bitrate_kbps, fps) {
                         Ok(enc) => enc,
-                        Err(e) => break Err(e),
+                        Err(e) => {
+                            let _ = stream_proto::write_frame(&mut writer, MSG_ERROR, e.as_bytes()).await;
+                            break Err(e);
+                        }
                     };
                     enc_dims = (ew, eh);
                     force_keyframe = true;
@@ -195,7 +220,7 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static
                     encoder.force_intra_frame();
                 }
 
-                let encoded = {
+                let encoded: Result<(Vec<u8>, bool), String> = {
                     let y_len = ew * eh;
                     let uv_len = (ew / 2) * (eh / 2);
                     let y = &yuv_buf[0..y_len];
@@ -203,13 +228,22 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static
                     let v = &yuv_buf[y_len + uv_len..y_len + uv_len * 2];
                     let yuv = YUVSlices::new((y, u, v), (ew, eh), (ew, ew / 2, ew / 2));
 
-                    let bitstream = match encoder.encode(&yuv) {
-                        Ok(b) => b,
-                        Err(e) => break Err(format!("H.264 encode failed: {e}")),
-                    };
-                    let annexb = bitstream.to_vec();
-                    let is_key = matches!(bitstream.frame_type(), FrameType::IDR | FrameType::I);
-                    (annexb, is_key)
+                    encoder
+                        .encode(&yuv)
+                        .map(|bitstream| {
+                            let annexb = bitstream.to_vec();
+                            let is_key =
+                                matches!(bitstream.frame_type(), FrameType::IDR | FrameType::I);
+                            (annexb, is_key)
+                        })
+                        .map_err(|e| format!("H.264 encode failed: {e}"))
+                };
+                let encoded = match encoded {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        let _ = stream_proto::write_frame(&mut writer, MSG_ERROR, msg.as_bytes()).await;
+                        break Err(msg);
+                    }
                 };
                 if !encoded.0.is_empty() {
                     let ts_us = started.elapsed().as_micros() as u64;
@@ -249,6 +283,19 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static
                     }
                     MSG_REQUEST_KEYFRAME => {
                         force_keyframe = true;
+                    }
+                    MSG_CLIPBOARD_TEXT => {
+                        if let Ok(text) = std::str::from_utf8(&payload) {
+                            if !text.is_empty() {
+                                last_clipboard = Some(text.to_string());
+                                let _ = clipboard::set_text(text);
+                            }
+                        }
+                    }
+                    MSG_PING => {
+                        if let Err(e) = stream_proto::write_frame(&mut writer, MSG_PONG, &payload).await {
+                            break Err(e);
+                        }
                     }
                     MSG_SET_STREAM_CONFIG => {
                         if let Ok(cfg) = serde_json::from_slice::<StreamConfigUpdate>(&payload) {

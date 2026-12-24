@@ -1,7 +1,7 @@
 use crate::{
     connection, i18n,
     model::Machine,
-    stream_proto::{self, ServerHello, MSG_SERVER_HELLO},
+    stream_proto::{self, ServerHello, MSG_ERROR, MSG_PING, MSG_PONG, MSG_SERVER_HELLO},
 };
 use russh::Disconnect;
 use serde::Serialize;
@@ -180,6 +180,7 @@ async fn write_ws_frame<W: AsyncWrite + Unpin>(
     if !payload.is_empty() {
         w.write_all(payload).await.map_err(|e| e.to_string())?;
     }
+    w.flush().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -380,26 +381,62 @@ pub async fn start_native_bridge(
             // Split both remote and WebSocket streams so neither reader is ever cancelled mid-frame.
             let (mut remote_r, mut remote_w) = tokio::io::split(remote);
             let (mut ws_r, mut ws_w) = tokio::io::split(ws);
-            let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(32);
+            let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
+            let (remote_tx, mut remote_rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
 
             let mut ws_writer_task = tokio::spawn(async move {
                 while let Some((opcode, data)) = ws_rx.recv().await {
-                    if write_ws_frame(&mut ws_w, opcode, &data).await.is_err() {
-                        break;
+                    if let Err(e) = write_ws_frame(&mut ws_w, opcode, &data).await {
+                        return Err(format!("ws write: {e}"));
                     }
                 }
+                Ok::<(), String>(())
+            });
+
+            let mut remote_writer_task = tokio::spawn(async move {
+                let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
+                heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = heartbeat.tick() => {
+                            if let Err(e) = stream_proto::write_frame(&mut remote_w, MSG_PING, &[]).await {
+                                return Err(format!("remote ping: {e}"));
+                            }
+                        }
+                        item = remote_rx.recv() => {
+                            let Some((ty, data)) = item else { break };
+                            if let Err(e) = stream_proto::write_frame(&mut remote_w, ty, &data).await {
+                                return Err(format!("remote write: {e}"));
+                            }
+                        }
+                    }
+                }
+                Ok::<(), String>(())
             });
 
             let ws_tx_remote = ws_tx.clone();
             let mut remote_to_ws_task = tokio::spawn(async move {
-                while let Ok((ty, payload)) = stream_proto::read_frame(&mut remote_r).await {
-                    let mut ws_buf = Vec::with_capacity(1 + payload.len());
-                    ws_buf.push(ty);
-                    ws_buf.extend_from_slice(&payload);
-                    if ws_tx_remote.send((0x02, ws_buf)).await.is_err() {
-                        break;
+                loop {
+                    match stream_proto::read_frame(&mut remote_r).await {
+                        Ok((MSG_PONG, _)) => continue,
+                        Ok((ty, payload)) => {
+                            let mut ws_buf = Vec::with_capacity(1 + payload.len());
+                            ws_buf.push(ty);
+                            ws_buf.extend_from_slice(&payload);
+                            if ws_tx_remote.send((0x02, ws_buf)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let mut err_buf = Vec::with_capacity(1 + e.len());
+                            err_buf.push(MSG_ERROR);
+                            err_buf.extend_from_slice(e.as_bytes());
+                            let _ = ws_tx_remote.send((0x02, err_buf)).await;
+                            return Err(format!("remote read: {e}"));
+                        }
                     }
                 }
+                Ok::<(), String>(())
             });
 
             let ws_tx_pong = ws_tx;
@@ -408,9 +445,7 @@ pub async fn start_native_bridge(
                     match read_ws_message(&mut ws_r).await {
                         Ok(WsIncoming::Binary(msg)) => {
                             if !msg.is_empty()
-                                && stream_proto::write_frame(&mut remote_w, msg[0], &msg[1..])
-                                    .await
-                                    .is_err()
+                                && remote_tx.send((msg[0], msg[1..].to_vec())).await.is_err()
                             {
                                 break;
                             }
@@ -420,9 +455,11 @@ pub async fn start_native_bridge(
                                 break;
                             }
                         }
-                        Ok(WsIncoming::Close) | Err(_) => break,
+                        Ok(WsIncoming::Close) => break,
+                        Err(e) => return Err(format!("ws read: {e}")),
                     }
                 }
+                Ok::<(), String>(())
             });
 
             let reason = tokio::select! {
@@ -433,11 +470,22 @@ pub async fn start_native_bridge(
                         }
                     }
                 } => ("idle", i18n::t("session_disconnected").to_string()),
-                _ = &mut remote_to_ws_task => ("idle", i18n::t("session_disconnected").to_string()),
-                _ = &mut ws_to_remote_task => ("idle", i18n::t("viewer_closed").to_string()),
+                r = &mut remote_to_ws_task => match r {
+                    Ok(Err(e)) => ("error", format!("{} ({e})", i18n::t("session_disconnected"))),
+                    _ => ("idle", i18n::t("session_disconnected").to_string()),
+                },
+                r = &mut remote_writer_task => match r {
+                    Ok(Err(e)) => ("error", format!("{} ({e})", i18n::t("session_disconnected"))),
+                    _ => ("idle", i18n::t("session_disconnected").to_string()),
+                },
+                r = &mut ws_to_remote_task => match r {
+                    Ok(Err(e)) => ("idle", format!("{} ({e})", i18n::t("viewer_closed"))),
+                    _ => ("idle", i18n::t("viewer_closed").to_string()),
+                },
                 _ = &mut ws_writer_task => ("idle", i18n::t("viewer_closed").to_string()),
             };
             remote_to_ws_task.abort();
+            remote_writer_task.abort();
             ws_to_remote_task.abort();
             ws_writer_task.abort();
             reason
