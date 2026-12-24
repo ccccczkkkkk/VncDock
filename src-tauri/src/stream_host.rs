@@ -106,7 +106,7 @@ fn build_encoder(bitrate_kbps: u32, fps: u8) -> Result<Encoder, String> {
         .map_err(|e| format!("OpenH264 encoder init failed: {e}"))
 }
 
-pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
+pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut stream: S,
     password: Zeroizing<String>,
     backend: Arc<dyn ScreenBackend>,
@@ -129,6 +129,17 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let hello_bytes = serde_json::to_vec(&hello).map_err(|e| e.to_string())?;
     stream_proto::write_frame(&mut stream, MSG_SERVER_HELLO, &hello_bytes).await?;
 
+    // Split stream so `read_frame` runs in its own task and is never cancelled mid-read by `select!`.
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
+    let reader_task = tokio::spawn(async move {
+        while let Ok(frame) = stream_proto::read_frame(&mut reader).await {
+            if cmd_tx.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+
     let mut encoder = build_encoder(bitrate_kbps, fps)?;
     let mut force_keyframe = true;
     let mut prev_bgra: Option<Vec<u8>> = None;
@@ -138,19 +149,19 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let mut tick = tokio::time::interval(Duration::from_millis((1000 / fps.max(1) as u64).max(16)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    loop {
+    let res: Result<(), String> = loop {
         tokio::select! {
             _ = stop_rx.changed() => {
                 if *stop_rx.borrow() {
-                    break;
+                    break Ok(());
                 }
             }
             _ = tick.tick() => {
                 let frame = match backend.capture() {
                     Ok(f) => f,
                     Err(e) => {
-                        let _ = stream_proto::write_frame(&mut stream, MSG_ERROR, e.as_bytes()).await;
-                        break;
+                        let _ = stream_proto::write_frame(&mut writer, MSG_ERROR, e.as_bytes()).await;
+                        break Ok(());
                     }
                 };
                 screen_w = frame.width;
@@ -173,7 +184,10 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                     continue;
                 }
                 if enc_dims != (ew, eh) {
-                    encoder = build_encoder(bitrate_kbps, fps)?;
+                    encoder = match build_encoder(bitrate_kbps, fps) {
+                        Ok(enc) => enc,
+                        Err(e) => break Err(e),
+                    };
                     enc_dims = (ew, eh);
                     force_keyframe = true;
                 }
@@ -189,9 +203,10 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                     let v = &yuv_buf[y_len + uv_len..y_len + uv_len * 2];
                     let yuv = YUVSlices::new((y, u, v), (ew, eh), (ew, ew / 2, ew / 2));
 
-                    let bitstream = encoder
-                        .encode(&yuv)
-                        .map_err(|e| format!("H.264 encode failed: {e}"))?;
+                    let bitstream = match encoder.encode(&yuv) {
+                        Ok(b) => b,
+                        Err(e) => break Err(format!("H.264 encode failed: {e}")),
+                    };
                     let annexb = bitstream.to_vec();
                     let is_key = matches!(bitstream.frame_type(), FrameType::IDR | FrameType::I);
                     (annexb, is_key)
@@ -205,15 +220,16 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                         eh as u16,
                         &encoded.0,
                     );
-                    stream_proto::write_frame(&mut stream, MSG_VIDEO_FRAME, &payload).await?;
+                    if let Err(e) = stream_proto::write_frame(&mut writer, MSG_VIDEO_FRAME, &payload).await {
+                        break Err(e);
+                    }
                     force_keyframe = false;
                 }
                 prev_bgra = Some(frame.bgra);
             }
-            incoming = stream_proto::read_frame(&mut stream) => {
-                let (msg_type, payload) = match incoming {
-                    Ok(v) => v,
-                    Err(_) => break,
+            incoming = cmd_rx.recv() => {
+                let Some((msg_type, payload)) = incoming else {
+                    break Ok(());
                 };
                 match msg_type {
                     MSG_POINTER_EVENT => {
@@ -243,7 +259,10 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             if let Some(new_br) = cfg.bitrate_kbps {
                                 bitrate_kbps = new_br.clamp(250, 20_000);
-                                encoder = build_encoder(bitrate_kbps, fps)?;
+                                encoder = match build_encoder(bitrate_kbps, fps) {
+                                    Ok(enc) => enc,
+                                    Err(e) => break Err(e),
+                                };
                                 force_keyframe = true;
                             }
                         }
@@ -252,9 +271,10 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
-    }
+    };
 
-    Ok(())
+    reader_task.abort();
+    res
 }
 
 #[cfg(target_os = "macos")]

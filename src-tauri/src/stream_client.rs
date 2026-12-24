@@ -183,25 +183,29 @@ async fn write_ws_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-async fn read_ws_binary<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-) -> Result<Option<Vec<u8>>, String> {
+enum WsIncoming {
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Close,
+}
+
+async fn read_ws_message<R: AsyncRead + Unpin>(reader: &mut R) -> Result<WsIncoming, String> {
     loop {
         let mut h = [0u8; 2];
-        stream.read_exact(&mut h).await.map_err(|e| e.to_string())?;
+        reader.read_exact(&mut h).await.map_err(|e| e.to_string())?;
         let opcode = h[0] & 0x0F;
         let masked = (h[1] & 0x80) != 0;
         let mut len = (h[1] & 0x7F) as u64;
         if len == 126 {
             let mut ext = [0u8; 2];
-            stream
+            reader
                 .read_exact(&mut ext)
                 .await
                 .map_err(|e| e.to_string())?;
             len = u16::from_be_bytes(ext) as u64;
         } else if len == 127 {
             let mut ext = [0u8; 8];
-            stream
+            reader
                 .read_exact(&mut ext)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -212,14 +216,14 @@ async fn read_ws_binary<S: AsyncRead + AsyncWrite + Unpin>(
         }
         let mut mask = [0u8; 4];
         if masked {
-            stream
+            reader
                 .read_exact(&mut mask)
                 .await
                 .map_err(|e| e.to_string())?;
         }
         let mut payload = vec![0u8; len as usize];
         if len > 0 {
-            stream
+            reader
                 .read_exact(&mut payload)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -230,14 +234,26 @@ async fn read_ws_binary<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
         match opcode {
-            0x02 => return Ok(Some(payload)),
-            0x08 => return Ok(None),
-            0x09 => {
-                // Ping -> Pong
-                let _ = write_ws_frame(stream, 0x0A, &payload).await;
-            }
+            0x02 => return Ok(WsIncoming::Binary(payload)),
+            0x08 => return Ok(WsIncoming::Close),
+            0x09 => return Ok(WsIncoming::Ping(payload)),
             0x0A => {} // Pong
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+async fn read_ws_binary<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+) -> Result<Option<Vec<u8>>, String> {
+    loop {
+        match read_ws_message(stream).await? {
+            WsIncoming::Binary(p) => return Ok(Some(p)),
+            WsIncoming::Close => return Ok(None),
+            WsIncoming::Ping(p) => {
+                let _ = write_ws_frame(stream, 0x0A, &p).await;
+            }
         }
     }
 }
@@ -361,44 +377,70 @@ pub async fn start_native_bridge(
                 return ("error", e);
             }
 
-            let mut ws_buf = Vec::new();
-            loop {
-                tokio::select! {
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            break ("idle", i18n::t("session_disconnected").to_string());
-                        }
-                    }
-                    from_remote = stream_proto::read_frame(&mut remote) => {
-                        match from_remote {
-                            Ok((ty, payload)) => {
-                                ws_buf.clear();
-                                ws_buf.push(ty);
-                                ws_buf.extend_from_slice(&payload);
-                                if write_ws_frame(&mut ws, 0x02, &ws_buf).await.is_err() {
-                                    break ("idle", i18n::t("viewer_closed").to_string());
-                                }
-                            }
-                            Err(_) => {
-                                break ("idle", i18n::t("session_disconnected").to_string());
-                            }
-                        }
-                    }
-                    from_ws = read_ws_binary(&mut ws) => {
-                        match from_ws {
-                            Ok(Some(msg)) if !msg.is_empty() => {
-                                if stream_proto::write_frame(&mut remote, msg[0], &msg[1..]).await.is_err() {
-                                    break ("idle", i18n::t("session_disconnected").to_string());
-                                }
-                            }
-                            Ok(Some(_)) => {}
-                            Ok(None) | Err(_) => {
-                                break ("idle", i18n::t("viewer_closed").to_string());
-                            }
-                        }
+            // Split both remote and WebSocket streams so neither reader is ever cancelled mid-frame.
+            let (mut remote_r, mut remote_w) = tokio::io::split(remote);
+            let (mut ws_r, mut ws_w) = tokio::io::split(ws);
+            let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(32);
+
+            let mut ws_writer_task = tokio::spawn(async move {
+                while let Some((opcode, data)) = ws_rx.recv().await {
+                    if write_ws_frame(&mut ws_w, opcode, &data).await.is_err() {
+                        break;
                     }
                 }
-            }
+            });
+
+            let ws_tx_remote = ws_tx.clone();
+            let mut remote_to_ws_task = tokio::spawn(async move {
+                while let Ok((ty, payload)) = stream_proto::read_frame(&mut remote_r).await {
+                    let mut ws_buf = Vec::with_capacity(1 + payload.len());
+                    ws_buf.push(ty);
+                    ws_buf.extend_from_slice(&payload);
+                    if ws_tx_remote.send((0x02, ws_buf)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let ws_tx_pong = ws_tx;
+            let mut ws_to_remote_task = tokio::spawn(async move {
+                loop {
+                    match read_ws_message(&mut ws_r).await {
+                        Ok(WsIncoming::Binary(msg)) => {
+                            if !msg.is_empty()
+                                && stream_proto::write_frame(&mut remote_w, msg[0], &msg[1..])
+                                    .await
+                                    .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(WsIncoming::Ping(p)) => {
+                            if ws_tx_pong.send((0x0A, p)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(WsIncoming::Close) | Err(_) => break,
+                    }
+                }
+            });
+
+            let reason = tokio::select! {
+                _ = async {
+                    loop {
+                        if stop_rx.changed().await.is_err() || *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                } => ("idle", i18n::t("session_disconnected").to_string()),
+                _ = &mut remote_to_ws_task => ("idle", i18n::t("session_disconnected").to_string()),
+                _ = &mut ws_to_remote_task => ("idle", i18n::t("viewer_closed").to_string()),
+                _ = &mut ws_writer_task => ("idle", i18n::t("viewer_closed").to_string()),
+            };
+            remote_to_ws_task.abort();
+            ws_to_remote_task.abort();
+            ws_writer_task.abort();
+            reason
         }
         .await;
 
