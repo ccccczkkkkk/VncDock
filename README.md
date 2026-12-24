@@ -46,6 +46,32 @@ Both machines only need to reach each other over **LAN** or a virtual network li
 
 Requires **Node.js 20+** and **Rust (stable)**.
 
+### Prerequisites
+
+- **Windows** (PowerShell, requires C++ Build Tools & WebView2):
+  ```powershell
+  winget install OpenJS.NodeJS.LTS Rustlang.Rustup Microsoft.VisualStudio.2022.BuildTools
+  ```
+- **macOS**:
+  ```bash
+  xcode-select --install
+  brew install node
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  source "$HOME/.cargo/env"
+  ```
+- **Linux (Ubuntu / Debian)**:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev build-essential curl wget file \
+    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  source "$HOME/.cargo/env"
+  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+  sudo apt-get install -y nodejs
+  ```
+
+### Build & Test
+
 ```bash
 # Tests & frontend build
 npm install

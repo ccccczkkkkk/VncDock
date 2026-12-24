@@ -46,6 +46,32 @@
 
 环境依赖：**Node.js 20+** 与 **Rust（stable）**。
 
+### 三端环境安装
+
+- **Windows**（PowerShell，需安装 C++ 生成工具；Win10/11 已自带 WebView2）：
+  ```powershell
+  winget install OpenJS.NodeJS.LTS Rustlang.Rustup Microsoft.VisualStudio.2022.BuildTools
+  ```
+- **macOS**：
+  ```bash
+  xcode-select --install
+  brew install node
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  source "$HOME/.cargo/env"
+  ```
+- **Linux（Ubuntu / Debian）**：
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev build-essential curl wget file \
+    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  source "$HOME/.cargo/env"
+  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+  sudo apt-get install -y nodejs
+  ```
+
+### 测试与构建
+
 ```bash
 # 测试与前端构建
 npm install
