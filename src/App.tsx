@@ -117,9 +117,16 @@ export default function App() {
     applyLangToDocument(lang);
     let active = true;
     call("set_language", { language: lang })
-      .then(() => call<HostStatus>("get_host_status"))
-      .then((st) => {
-        if (active) setHostStatus(st);
+      .then(() =>
+        Promise.all([
+          call<HostStatus>("get_host_status").catch(() => null),
+          call<Session[]>("get_sessions").catch(() => null),
+        ]),
+      )
+      .then(([st, sess]) => {
+        if (!active) return;
+        if (st) setHostStatus(st);
+        if (sess) setSessions(Object.fromEntries(sess.map((x) => [x.id, x])));
       })
       .catch(() => {});
     return () => {
@@ -145,36 +152,41 @@ export default function App() {
       else off.push(f);
     };
 
-    call<Config>("load_config")
-      .then((c) => {
-        if (!disposed) {
-          setConfig(c);
-          const resolved = detectInitialLang(c.settings.language);
-          setLangState(resolved);
-          applyLangToDocument(resolved);
+    (async () => {
+      const initial = detectInitialLang();
+      applyLangToDocument(initial);
+      await call("set_language", { language: initial }).catch(() => {});
+
+      try {
+        const c = await call<Config>("load_config");
+        if (disposed) return;
+        const resolved = detectInitialLang(c.settings.language);
+        applyLangToDocument(resolved);
+        if (resolved !== initial) {
+          await call("set_language", { language: resolved }).catch(() => {});
         }
-      })
-      .catch((e) => setFatal(errorMessage(e)));
+        if (disposed) return;
+        setLangState(resolved);
+        setConfig(c);
+      } catch (e) {
+        if (!disposed) setFatal(errorMessage(e));
+        return;
+      }
 
-    call<Session[]>("get_sessions")
-      .then((s) => {
-        if (!disposed) setSessions(Object.fromEntries(s.map((x) => [x.id, x])));
-      })
-      .catch(() => {});
-
-    call<Log[]>("get_logs")
-      .then((s) => {
-        if (!disposed) {
-          setLogs(s.map((item) => ({ ...item, seq: ++logSeq.current })));
-        }
-      })
-      .catch(() => {});
-
-    call<HostStatus>("get_host_status")
-      .then((st) => {
-        if (!disposed) setHostStatus(st);
-      })
-      .catch(() => {});
+      const [sess, initialLogs, hostSt] = await Promise.all([
+        call<Session[]>("get_sessions").catch(() => null),
+        call<Log[]>("get_logs").catch(() => null),
+        call<HostStatus>("get_host_status").catch(() => null),
+      ]);
+      if (disposed) return;
+      if (sess) setSessions(Object.fromEntries(sess.map((x) => [x.id, x])));
+      if (initialLogs) {
+        setLogs(
+          initialLogs.map((item) => ({ ...item, seq: ++logSeq.current })),
+        );
+      }
+      if (hostSt) setHostStatus(hostSt);
+    })();
 
     if (native) {
       listen<Session>("session", (e) =>

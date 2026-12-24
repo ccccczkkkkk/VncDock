@@ -1,6 +1,6 @@
 [package]
 name = "vncdock"
-version = "0.6.0-alpha.1"
+version = "0.6.0-alpha.2"
 license = "GPL-2.0-or-later"
 description = "Local remote desktop connection manager"
 edition = "2021"
@@ -26,6 +26,9 @@ flate2 = "1"
 openh264 = "0.6"
 tempfile = "3"
 zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [dev-dependencies]
 rand = "0.8"

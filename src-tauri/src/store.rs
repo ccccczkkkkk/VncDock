@@ -33,7 +33,8 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 fn extract_embedded_to(base_dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let bin_dir = base_dir.join("bin");
-    fs::create_dir_all(&bin_dir).map_err(|e| format!("无法创建内置组件目录：{e}"))?;
+    fs::create_dir_all(&bin_dir)
+        .map_err(|e| i18n::tf("embedded_dir_err", &[("e", &e.to_string())]))?;
     let target = bin_dir.join(name);
     let stamp = bin_dir.join(format!("{name}.stamp"));
     let expected = format!("{}:{:016x}", bytes.len(), fnv1a64(bytes));
@@ -46,16 +47,16 @@ fn extract_embedded_to(base_dir: &Path, name: &str, bytes: &[u8]) -> Result<Path
         }
     }
 
-    let mut tmp =
-        tempfile::NamedTempFile::new_in(&bin_dir).map_err(|e| format!("无法写入内置 Viewer：{e}"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&bin_dir)
+        .map_err(|e| i18n::tf("embedded_write_err", &[("e", &e.to_string())]))?;
     use std::io::Write;
     tmp.write_all(bytes)
-        .map_err(|e| format!("无法写入内置 Viewer：{e}"))?;
+        .map_err(|e| i18n::tf("embedded_write_err", &[("e", &e.to_string())]))?;
     tmp.as_file()
         .sync_all()
-        .map_err(|e| format!("无法刷新内置 Viewer：{e}"))?;
+        .map_err(|e| i18n::tf("embedded_flush_err", &[("e", &e.to_string())]))?;
     tmp.persist(&target)
-        .map_err(|e| format!("无法保存内置 Viewer：{e}"))?;
+        .map_err(|e| i18n::tf("embedded_save_err", &[("e", &e.to_string())]))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

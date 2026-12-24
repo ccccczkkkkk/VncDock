@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::vnc;
+use crate::{i18n, vnc};
 use flate2::{Compress, Compression, FlushCompress};
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -135,7 +135,12 @@ pub async fn start_server_with_backend(
 ) -> Result<ServerHandle, String> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
-        .map_err(|e| format!("无法监听端口 {port}：{e}"))?;
+        .map_err(|e| {
+            i18n::tf(
+                "listen_port_err",
+                &[("port", &port.to_string()), ("e", &e.to_string())],
+            )
+        })?;
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let pw = Arc::new(password);
 
@@ -307,7 +312,7 @@ fn zlib_compress_rect(compressor: &mut Compress, raw: &[u8], out: &mut Vec<u8>) 
         let before_out = compressor.total_out();
         let status = compressor
             .compress(&raw[consumed..], &mut chunk, FlushCompress::Sync)
-            .map_err(|e| format!("zlib 压缩失败：{e}"))?;
+            .map_err(|e| i18n::tf("win_zlib_err", &[("e", &e.to_string())]))?;
         let produced = (compressor.total_out() - before_out) as usize;
         if produced > 0 {
             out.extend_from_slice(&chunk[..produced]);
@@ -379,10 +384,10 @@ pub async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     let mut client_ver = [0u8; 12];
     tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut client_ver))
         .await
-        .map_err(|_| "RFB 握手超时".to_string())?
+        .map_err(|_| i18n::t("win_rfb_timeout").to_string())?
         .map_err(|e| e.to_string())?;
     if !client_ver.starts_with(b"RFB ") {
-        return Err("无效的 RFB 客户端".into());
+        return Err(i18n::t("win_rfb_invalid_client").into());
     }
 
     // 2. Security handshake: offer VNC Authentication (type 2)
@@ -393,10 +398,10 @@ pub async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     let mut sec = [0u8; 1];
     tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut sec))
         .await
-        .map_err(|_| "VNC 认证超时".to_string())?
+        .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
         .map_err(|e| e.to_string())?;
     if sec[0] != 2 {
-        return Err("客户端未选择 VNC 密码认证".into());
+        return Err(i18n::t("win_rfb_no_vnc_auth").into());
     }
 
     let challenge = uuid::Uuid::new_v4().into_bytes();
@@ -407,7 +412,7 @@ pub async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     let mut response = [0u8; 16];
     tokio::time::timeout(Duration::from_secs(30), stream.read_exact(&mut response))
         .await
-        .map_err(|_| "等待 VNC 密码响应超时".to_string())?
+        .map_err(|_| i18n::t("vnc_auth_timeout").to_string())?
         .map_err(|e| e.to_string())?;
 
     let expected = vnc::encrypt_vnc_challenge(password, &challenge)?;
@@ -419,7 +424,7 @@ pub async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
             .await;
         let _ = stream.write_all(reason).await;
         let _ = stream.flush().await;
-        return Err("VNC 密码错误".into());
+        return Err(i18n::t("vnc_wrong_password").into());
     }
     stream
         .write_all(&0u32.to_be_bytes())
@@ -728,7 +733,7 @@ mod platform {
             let w = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
             let h = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
             if w <= 0 || h <= 0 {
-                return Err("无法获取当前桌面分辨率".into());
+                return Err(crate::i18n::t("win_screen_res_err").into());
             }
             Ok(Self {
                 last_buttons: AtomicU8::new(0),
@@ -793,25 +798,25 @@ mod platform {
                 let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
                 let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
                 if vw <= 0 || vh <= 0 {
-                    return Err("无法读取屏幕尺寸".into());
+                    return Err(crate::i18n::t("win_screen_res_err").into());
                 }
                 let width = vw.min(u16::MAX as i32) as u16;
                 let height = vh.min(u16::MAX as i32) as u16;
 
                 let screen_dc = GetDC(std::ptr::null_mut());
                 if screen_dc.is_null() {
-                    return Err("无法获取屏幕 DC".into());
+                    return Err(crate::i18n::t("win_screen_dc_err").into());
                 }
                 let mem_dc = CreateCompatibleDC(screen_dc);
                 if mem_dc.is_null() {
                     ReleaseDC(std::ptr::null_mut(), screen_dc);
-                    return Err("无法创建内存 DC".into());
+                    return Err(crate::i18n::t("win_mem_dc_err").into());
                 }
                 let bmp = CreateCompatibleBitmap(screen_dc, width as i32, height as i32);
                 if bmp.is_null() {
                     DeleteDC(mem_dc);
                     ReleaseDC(std::ptr::null_mut(), screen_dc);
-                    return Err("无法创建位图缓冲".into());
+                    return Err(crate::i18n::t("win_bitmap_err").into());
                 }
                 let old = SelectObject(mem_dc, bmp);
                 let blt_ok = BitBlt(
@@ -863,7 +868,7 @@ mod platform {
                 ReleaseDC(std::ptr::null_mut(), screen_dc);
 
                 if blt_ok == 0 || dib_ok == 0 {
-                    return Err("屏幕采集失败（可能处于锁屏或 UAC 界面）".into());
+                    return Err(crate::i18n::t("win_capture_blocked").into());
                 }
 
                 Ok(Frame {

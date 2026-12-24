@@ -334,12 +334,7 @@ pub async fn start_native_bridge(
         &app,
         &m.id,
         "viewer_running",
-        i18n::tr(
-            "原生 H.264 流已连接",
-            "Native H.264 stream connected",
-            "ネイティブ H.264 ストリーム接続済み",
-            "네이티브 H.264 스트림 연결됨",
-        ),
+        i18n::t("stream_connected"),
         Some(local_port),
     );
 

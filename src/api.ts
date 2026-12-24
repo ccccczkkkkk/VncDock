@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { detectInitialLang, translate } from "./i18n";
+import { detectInitialLang, isLang, translate } from "./i18n";
 import {
   Config,
   HostConfig,
@@ -85,6 +85,13 @@ export async function call<T>(
     return structuredClone(demo) as T;
   }
   if (command === "set_language") {
+    const next = args.language;
+    if (typeof next === "string" && isLang(next)) {
+      demo.settings.language = next;
+      if (!demoHostStatus.running) {
+        demoHostStatus.detail = "";
+      }
+    }
     return undefined as T;
   }
   if (command === "get_host_status") {

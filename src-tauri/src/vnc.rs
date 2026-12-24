@@ -70,7 +70,7 @@ impl PasswordFile {
                     .chars()
                     .all(|c| c.is_ascii_digit() || c == 'S' || c == '-')
             {
-                return Err("无法确认本机用户，不能创建密码临时文件；请留空 VNC 密码".into());
+                return Err(i18n::t("vnc_sid_err").into());
             }
             let result = std::process::Command::new("icacls.exe")
                 .arg(dir.path())
@@ -79,7 +79,7 @@ impl PasswordFile {
                 .output()
                 .map_err(|e| e.to_string())?;
             if !result.status.success() {
-                return Err("无法限制密码临时文件权限；请留空 VNC 密码".into());
+                return Err(i18n::t("vnc_acl_err").into());
             }
         }
         let path = dir.path().join("passwd");

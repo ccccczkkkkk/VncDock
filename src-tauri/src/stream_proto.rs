@@ -112,13 +112,7 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| i18n::tf("vnc_handshake_err", &[("e", &e.to_string())]))?;
 
     if &greeting[0..4] != MAGIC {
-        return Err(i18n::tr(
-            "目标端口不是 VncDock 原生 H.264 服务端",
-            "Target port is not a VncDock native H.264 stream server",
-            "対象ポートは VncDock ネイティブ H.264 サーバーではありません",
-            "대상 포트가 VncDock 기본 H.264 스트림 서버가 아닙니다",
-        )
-        .into());
+        return Err(i18n::t("stream_not_vds1").into());
     }
     let mut challenge = [0u8; 16];
     challenge.copy_from_slice(&greeting[4..20]);

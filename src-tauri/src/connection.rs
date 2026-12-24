@@ -165,6 +165,7 @@ pub fn validate_install_tool(tool: &str) -> Result<&'static str, String> {
 
 pub fn build_install_script(tool: &str) -> Result<String, String> {
     let pkg = validate_install_tool(tool)?;
+    let no_pkg_mgr = shell_quote(&i18n::tf("remote_no_pkg_mgr", &[("pkg", pkg)]));
     let script = format!(
         r#"set -eu
 if command -v apt-get >/dev/null 2>&1; then
@@ -174,7 +175,7 @@ elif command -v dnf >/dev/null 2>&1; then
 elif command -v pacman >/dev/null 2>&1; then
   sudo -S -p '' pacman -Sy --noconfirm {pkg}
 else
-  echo '未检测到受支持的包管理器（apt-get / dnf / pacman），请手动安装 {pkg}'
+  echo {no_pkg_mgr}
   exit 1
 fi
 "#
@@ -192,9 +193,9 @@ fn extract_remote_error(prefix: &str, output: &[u8]) -> String {
         }
     }
     if trimmed.is_empty() {
-        format!("{prefix}（无输出）")
+        i18n::tf("remote_no_output", &[("prefix", prefix)])
     } else {
-        format!("{prefix}：{trimmed}")
+        format!("{prefix}: {trimmed}")
     }
 }
 
@@ -237,7 +238,7 @@ async fn exec_remote_with_stdin(
     };
     tokio::time::timeout(timeout, task)
         .await
-        .map_err(|_| format!("{err_prefix}超时"))?
+        .map_err(|_| i18n::tf("remote_cmd_timeout", &[("prefix", err_prefix)]))?
 }
 
 async fn exec_remote(ssh: &SshHandle, command: String) -> Result<(), String> {
@@ -282,6 +283,17 @@ pub async fn install_remote_vnc(
 }
 
 fn startup_script(m: &Machine, ephemeral: Option<(&str, [u8; 8])>) -> String {
+    let msg_no_pass = shell_quote(i18n::t("remote_no_pass_file"));
+    let msg_unit_not_ready = shell_quote(i18n::t("remote_unit_not_ready"));
+    let msg_no_grdctl = shell_quote(i18n::t("remote_gnome_no_grdctl"));
+    let msg_missing_krfb = shell_quote(&format!("MISSING_VNC_TOOL:krfb:{}", i18n::t("remote_missing_krfb")));
+    let msg_no_sd_krfb = shell_quote(&i18n::tf("remote_missing_systemd_run", &[("tool", "krfb")]));
+    let msg_missing_wayvnc = shell_quote(&format!("MISSING_VNC_TOOL:wayvnc:{}", i18n::t("remote_missing_wayvnc")));
+    let msg_no_sd_wayvnc = shell_quote(&i18n::tf("remote_missing_systemd_run", &[("tool", "wayvnc")]));
+    let msg_missing_x11vnc = shell_quote(&format!("MISSING_VNC_TOOL:x11vnc:{}", i18n::t("remote_missing_x11vnc")));
+    let msg_no_sd_x11vnc = shell_quote(&i18n::tf("remote_missing_systemd_run", &[("tool", "x11vnc")]));
+    let msg_no_xauth = shell_quote(i18n::t("remote_missing_xauth"));
+
     let (pass_setup, unit_pre, plain_pw_setup) = if let Some((plain, bytes)) = ephemeral {
         let octal: String = bytes.iter().map(|b| format!("\\0{:03o}", b)).collect();
         (
@@ -295,10 +307,10 @@ fn startup_script(m: &Machine, ephemeral: Option<(&str, [u8; 8])>) -> String {
     } else {
         (
             format!(
-                "desk_pass={pass}\nif [ ! -r \"$desk_pass\" ]; then echo '找不到 VNC 密码文件，请先在远端运行 x11vnc -storepasswd，或切换为自动临时密码模式'; exit 1; fi",
+                "desk_pass={pass}\nif [ ! -r \"$desk_pass\" ]; then echo {msg_no_pass}; exit 1; fi",
                 pass = remote_path(&m.remote_password_file),
             ),
-            "if systemctl --user is-active --quiet \"$unit.service\"; then echo 'VncDock VNC 服务在运行但端口未就绪，请检查远端服务日志'; exit 1; fi".to_string(),
+            format!("if systemctl --user is-active --quiet \"$unit.service\"; then echo {msg_unit_not_ready}; exit 1; fi"),
             "desk_plain_pw=''".to_string(),
         )
     };
@@ -317,7 +329,7 @@ if [ "$desk_type" = "wayland" ]; then
     *gnome*)
       grdctl_bin=$(command -v grdctl || true)
       if [ -z "$grdctl_bin" ]; then
-        echo '远端 GNOME 未安装 gnome-remote-desktop (grdctl)，请在系统设置中启用远程桌面'
+        echo {msg_no_grdctl}
         exit 1
       fi
       if [ -n "$desk_plain_pw" ]; then
@@ -329,10 +341,10 @@ if [ "$desk_type" = "wayland" ]; then
     *kde*|*plasma*)
       krfb_bin=$(command -v krfb || true)
       if [ -z "$krfb_bin" ]; then
-        echo 'MISSING_VNC_TOOL:krfb:远端 KDE Wayland 未安装 krfb，无法自动共享桌面'
+        echo {msg_missing_krfb}
         exit 1
       fi
-      command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 krfb'; exit 1; }}
+      command -v systemd-run >/dev/null || {{ echo {msg_no_sd_krfb}; exit 1; }}
       {unit_pre}
       systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
       systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.target "$krfb_bin" --nodialog
@@ -341,10 +353,10 @@ if [ "$desk_type" = "wayland" ]; then
     *)
       wayvnc_bin=$(command -v wayvnc || true)
       if [ -z "$wayvnc_bin" ]; then
-        echo 'MISSING_VNC_TOOL:wayvnc:远端 Wayland 桌面未安装 wayvnc，无法自动共享桌面'
+        echo {msg_missing_wayvnc}
         exit 1
       fi
-      command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 wayvnc'; exit 1; }}
+      command -v systemd-run >/dev/null || {{ echo {msg_no_sd_wayvnc}; exit 1; }}
       {unit_pre}
       systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
       umask 077
@@ -362,12 +374,12 @@ if [ "$desk_type" = "wayland" ]; then
 fi
 
 x11vnc_bin=$(command -v x11vnc || true)
-if [ -z "$x11vnc_bin" ]; then echo 'MISSING_VNC_TOOL:x11vnc:远端未安装 x11vnc，无法共享 X11 桌面'; exit 1; fi
-command -v systemd-run >/dev/null || {{ echo '远端缺少 systemd-run，无法按需启动 x11vnc'; exit 1; }}
+if [ -z "$x11vnc_bin" ]; then echo {msg_missing_x11vnc}; exit 1; fi
+command -v systemd-run >/dev/null || {{ echo {msg_no_sd_x11vnc}; exit 1; }}
 if [ -z "$desk_display" ]; then desk_display={display}; fi
 if [ -z "$desk_auth" ]; then desk_auth={auth}; fi
 {pass_setup}
-if [ -z "$desk_auth" ] || [ ! -r "$desk_auth" ]; then echo '找不到图形会话认证文件，请确认已登录桌面并检查 Xauthority 路径'; exit 1; fi
+if [ -z "$desk_auth" ] || [ ! -r "$desk_auth" ]; then echo {msg_no_xauth}; exit 1; fi
 {unit_pre}
 systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
 systemd-run --user --unit="$unit" --collect --property=PartOf=graphical-session.target "$x11vnc_bin" -display "$desk_display" -auth "$desk_auth" -rfbauth "$desk_pass" -localhost -rfbport {port} -forever -shared -noxdamage
@@ -922,7 +934,7 @@ mod tests {
         let other = b"permission denied";
         assert_eq!(
             extract_remote_error("failed", other),
-            "failed：permission denied"
+            "failed: permission denied"
         );
     }
     #[test]

@@ -1,4 +1,5 @@
 use crate::{
+    i18n,
     stream_proto::{
         self, ServerHello, StreamConfigUpdate, MSG_ERROR, MSG_KEY_EVENT, MSG_POINTER_EVENT,
         MSG_REQUEST_KEYFRAME, MSG_SERVER_HELLO, MSG_SET_STREAM_CONFIG, MSG_VIDEO_FRAME,
@@ -48,7 +49,7 @@ pub fn default_backend() -> Result<Arc<dyn ScreenBackend>, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        Ok(Arc::new(linux_platform::LinuxBackend))
+        Ok(Arc::new(linux_platform::LinuxX11Backend::new()?))
     }
 }
 
@@ -62,7 +63,12 @@ pub async fn start_stream_host(
 
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
-        .map_err(|e| format!("无法监听端口 {port}：{e}"))?;
+        .map_err(|e| {
+            i18n::tf(
+                "listen_port_err",
+                &[("port", &port.to_string()), ("e", &e.to_string())],
+            )
+        })?;
     let (stop_tx, mut stop_rx) = watch::channel(false);
 
     tokio::spawn(async move {
@@ -284,6 +290,8 @@ mod macos_platform {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGMainDisplayID() -> u32;
+        fn CGDisplayPixelsWide(display: u32) -> usize;
+        fn CGDisplayPixelsHigh(display: u32) -> usize;
         fn CGDisplayCreateImage(display: u32) -> *mut c_void;
         fn CGImageGetWidth(image: *mut c_void) -> usize;
         fn CGImageGetHeight(image: *mut c_void) -> usize;
@@ -407,7 +415,7 @@ mod macos_platform {
                 let display = CGMainDisplayID();
                 let image = CGDisplayCreateImage(display);
                 if image.is_null() {
-                    return Err("无法捕获 macOS 屏幕，请在「系统设置 → 隐私与安全性 → 录屏」中授予 VncDock 权限".into());
+                    return Err(crate::i18n::t("macos_screen_recording_denied").into());
                 }
                 let width = CGImageGetWidth(image);
                 let height = CGImageGetHeight(image);
@@ -423,7 +431,7 @@ mod macos_platform {
                         CFRelease(data);
                     }
                     CFRelease(image);
-                    return Err("无法读取 macOS 屏幕像素数据".into());
+                    return Err(crate::i18n::t("macos_pixel_read_err").into());
                 }
 
                 let ptr = CFDataGetBytePtr(data);
@@ -448,12 +456,25 @@ mod macos_platform {
             }
         }
 
-        fn pointer_event(&self, mask: u8, x: u16, y: u16, _width: u16, _height: u16) {
+        fn pointer_event(&self, mask: u8, x: u16, y: u16, width: u16, height: u16) {
             let prev = self.prev_mask.swap(mask & 0x07, Ordering::Relaxed);
             let cur = mask & 0x07;
+            // CGDisplayCreateImage returns physical Retina pixels, while CGEvent expects logical points.
+            let (lw, lh) = unsafe {
+                let d = CGMainDisplayID();
+                (CGDisplayPixelsWide(d) as f64, CGDisplayPixelsHigh(d) as f64)
+            };
             let pt = CGPoint {
-                x: x as f64,
-                y: y as f64,
+                x: if width > 0 && lw > 0.0 {
+                    (x as f64) * lw / (width as f64)
+                } else {
+                    x as f64
+                },
+                y: if height > 0 && lh > 0.0 {
+                    (y as f64) * lh / (height as f64)
+                } else {
+                    y as f64
+                },
             };
             unsafe {
                 let post_mouse = |ty: u32, btn: u32| {
@@ -545,17 +566,148 @@ mod macos_platform {
 #[cfg(target_os = "linux")]
 mod linux_platform {
     use super::{Frame, ScreenBackend};
+    use crate::i18n;
+    use std::{
+        collections::HashMap,
+        sync::{
+            atomic::{AtomicU8, Ordering},
+            Mutex,
+        },
+    };
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            xproto::{
+                ConnectionExt as _, ImageFormat, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT,
+                KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+            },
+            xtest::ConnectionExt as _,
+        },
+        rust_connection::RustConnection,
+    };
 
-    pub struct LinuxBackend;
+    pub struct LinuxX11Backend {
+        conn: Mutex<RustConnection>,
+        root: u32,
+        prev_mask: AtomicU8,
+        keymap: HashMap<u32, u8>,
+    }
 
-    impl ScreenBackend for LinuxBackend {
+    impl LinuxX11Backend {
+        pub fn new() -> Result<Self, String> {
+            let (conn, screen_num) = x11rb::connect(None)
+                .map_err(|e| i18n::tf("linux_x11_connect_err", &[("e", &e.to_string())]))?;
+            let setup = conn.setup();
+            let root = setup.roots[screen_num].root;
+            let min_kc = setup.min_keycode;
+            let max_kc = setup.max_keycode;
+            let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+            let mut keymap = HashMap::new();
+            if let Ok(cookie) = conn.get_keyboard_mapping(min_kc, count) {
+                if let Ok(reply) = cookie.reply() {
+                    let per = reply.keysyms_per_keycode as usize;
+                    if per > 0 {
+                        for (idx, chunk) in reply.keysyms.chunks(per).enumerate() {
+                            let kc = min_kc.saturating_add(idx as u8);
+                            for &sym in chunk {
+                                if sym != 0 {
+                                    keymap.entry(sym).or_insert(kc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Self {
+                conn: Mutex::new(conn),
+                root,
+                prev_mask: AtomicU8::new(0),
+                keymap,
+            })
+        }
+    }
+
+    impl ScreenBackend for LinuxX11Backend {
         fn capture(&self) -> Result<Frame, String> {
-            Err("Linux 原生 H.264 被控采集暂未启用，请在本机被控设置中切换为「兼容 VNC」协议（x11vnc / wayvnc）".into())
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let geom = conn
+                .get_geometry(self.root)
+                .map_err(|e| i18n::tf("linux_x11_capture_err", &[("e", &e.to_string())]))?
+                .reply()
+                .map_err(|e| i18n::tf("linux_x11_capture_err", &[("e", &e.to_string())]))?;
+            let w = geom.width;
+            let h = geom.height;
+            let img = conn
+                .get_image(ImageFormat::Z_PIXMAP, self.root, 0, 0, w, h, u32::MAX)
+                .map_err(|e| i18n::tf("linux_x11_capture_err", &[("e", &e.to_string())]))?
+                .reply()
+                .map_err(|e| i18n::tf("linux_x11_capture_err", &[("e", &e.to_string())]))?;
+
+            let expected = w as usize * h as usize * 4;
+            let mut bgra = if img.data.len() == expected {
+                img.data
+            } else {
+                let mut out = vec![0u8; expected];
+                let copy_len = img.data.len().min(expected);
+                out[..copy_len].copy_from_slice(&img.data[..copy_len]);
+                out
+            };
+            // Ensure alpha byte is 255
+            for px in bgra.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+            Ok(Frame {
+                width: w,
+                height: h,
+                bgra,
+            })
         }
 
-        fn pointer_event(&self, _mask: u8, _x: u16, _y: u16, _width: u16, _height: u16) {}
+        fn pointer_event(&self, mask: u8, x: u16, y: u16, _width: u16, _height: u16) {
+            let prev = self.prev_mask.swap(mask & 0x07, Ordering::Relaxed);
+            let cur = mask & 0x07;
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = conn.xtest_fake_input(
+                MOTION_NOTIFY_EVENT,
+                0,
+                0,
+                self.root,
+                x as i16,
+                y as i16,
+                0,
+            );
+            for (bit, btn) in [(1u8, 1u8), (2u8, 2u8), (4u8, 3u8)] {
+                if (cur & bit) != (prev & bit) {
+                    let ev_type = if cur & bit != 0 {
+                        BUTTON_PRESS_EVENT
+                    } else {
+                        BUTTON_RELEASE_EVENT
+                    };
+                    let _ = conn.xtest_fake_input(ev_type, btn, 0, self.root, 0, 0, 0);
+                }
+            }
+            if mask & 0x08 != 0 {
+                let _ = conn.xtest_fake_input(BUTTON_PRESS_EVENT, 4, 0, self.root, 0, 0, 0);
+                let _ = conn.xtest_fake_input(BUTTON_RELEASE_EVENT, 4, 0, self.root, 0, 0, 0);
+            } else if mask & 0x10 != 0 {
+                let _ = conn.xtest_fake_input(BUTTON_PRESS_EVENT, 5, 0, self.root, 0, 0, 0);
+                let _ = conn.xtest_fake_input(BUTTON_RELEASE_EVENT, 5, 0, self.root, 0, 0, 0);
+            }
+            let _ = conn.flush();
+        }
 
-        fn key_event(&self, _down: bool, _keysym: u32) {}
+        fn key_event(&self, down: bool, keysym: u32) {
+            if let Some(&kc) = self.keymap.get(&keysym) {
+                let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+                let ev_type = if down {
+                    KEY_PRESS_EVENT
+                } else {
+                    KEY_RELEASE_EVENT
+                };
+                let _ = conn.xtest_fake_input(ev_type, kc, 0, self.root, 0, 0, 0);
+                let _ = conn.flush();
+            }
+        }
     }
 }
 

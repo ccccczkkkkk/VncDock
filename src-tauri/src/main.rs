@@ -224,7 +224,11 @@ fn forget_host(
 ) -> Result<Config, String> {
     let _g = state.config_lock.lock().unwrap();
     let mut c = store::read(&app)?;
-    let m = c.machines.iter().find(|m| m.id == id).ok_or("机器不存在")?;
+    let m = c
+        .machines
+        .iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| i18n::t("machine_not_found").to_string())?;
     let key = m.host_key();
     c.known_hosts.remove(&key);
     store::write(&app, &c)?;
@@ -250,7 +254,11 @@ fn trust_host(
 ) -> Result<Config, String> {
     let _g = state.config_lock.lock().unwrap();
     let mut c = store::read(&app)?;
-    let m = c.machines.iter().find(|m| m.id == id).ok_or("机器不存在")?;
+    let m = c
+        .machines
+        .iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| i18n::t("machine_not_found").to_string())?;
     let key = m.host_key();
     if state.probes.lock().unwrap().get(&key) != Some(&fingerprint) {
         return Err(i18n::t("probe_expired").into());
@@ -480,7 +488,7 @@ fn import_config(
     for mut m in incoming.machines {
         m.id = uuid::Uuid::new_v4().to_string();
         if c.machines.iter().any(|existing| existing.name == m.name) {
-            m.name = format!("{}（导入）", m.name);
+            m.name = i18n::tf("import_suffix", &[("name", &m.name)]);
         }
         c.machines.push(m)
     }
@@ -704,5 +712,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("无法启动 VncDock");
+        .expect("Failed to start VncDock");
 }

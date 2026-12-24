@@ -109,13 +109,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
             installed: true,
             binary: None,
             missing_tool: None,
-            detail: i18n::tr(
-                "已内置原生 H.264 串流服务端，无需外部软件，点击即可开启",
-                "Built-in native H.264 stream host is ready. No external server required.",
-                "ネイティブ H.264 ストリームホストが内蔵されています。外部ソフト不要で開始できます。",
-                "기본 H.264 스트림 호스트가 내장되어 있습니다. 별도 설치 없이 바로 시작할 수 있습니다.",
-            )
-            .into(),
+            detail: i18n::t("host_native_h264_ready").into(),
         };
     }
 
@@ -151,13 +145,7 @@ fn detect_env(cfg: &HostConfig) -> EnvInfo {
             installed: true,
             binary: None,
             missing_tool: None,
-            detail: i18n::tr(
-                "已内置 Windows 被控服务，无需额外安装，点击即可开启",
-                "Built-in Windows VNC host is ready. No extra install required.",
-                "Windows 向け VNC ホストが内蔵されています。追加インストール不要で開始できます。",
-                "Windows용 VNC 호스트가 내장되어 있습니다. 별도 설치 없이 바로 시작할 수 있습니다.",
-            )
-            .into(),
+            detail: i18n::t("host_builtin_win_ready").into(),
         }
     }
 
@@ -533,9 +521,14 @@ impl HostManager {
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .status()
-                                .map_err(|e| format!("启用 GNOME 远程桌面失败：{e}"))?;
+                                .map_err(|e| {
+                                    i18n::tf(
+                                        "host_linux_start_err",
+                                        &[("tool", "grdctl"), ("e", &e.to_string())],
+                                    )
+                                })?;
                             if !st.success() {
-                                return Err("grdctl vnc enable 执行失败，请检查 GNOME 远程桌面设置".into());
+                                return Err(i18n::t("host_linux_grdctl_enable_err").into());
                             }
                         }
                         "wayvnc" => {
@@ -562,7 +555,12 @@ impl HostManager {
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .spawn()
-                                .map_err(|e| format!("无法启动 wayvnc：{e}"))?;
+                                .map_err(|e| {
+                                    i18n::tf(
+                                        "host_linux_start_err",
+                                        &[("tool", "wayvnc"), ("e", &e.to_string())],
+                                    )
+                                })?;
                             spawned_child = Some(child);
                             tmp_holder = Some(dir);
                         }
@@ -573,7 +571,12 @@ impl HostManager {
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .spawn()
-                                .map_err(|e| format!("无法启动 krfb：{e}"))?;
+                                .map_err(|e| {
+                                    i18n::tf(
+                                        "host_linux_start_err",
+                                        &[("tool", "krfb"), ("e", &e.to_string())],
+                                    )
+                                })?;
                             spawned_child = Some(child);
                         }
                         "x0vncserver" => {
@@ -588,7 +591,12 @@ impl HostManager {
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .spawn()
-                                .map_err(|e| format!("无法启动 x0vncserver：{e}"))?;
+                                .map_err(|e| {
+                                    i18n::tf(
+                                        "host_linux_start_err",
+                                        &[("tool", "x0vncserver"), ("e", &e.to_string())],
+                                    )
+                                })?;
                             spawned_child = Some(child);
                             pf_holder = Some(pf);
                         }
@@ -616,7 +624,12 @@ impl HostManager {
                                 .stderr(Stdio::null());
                             let child = cmd
                                 .spawn()
-                                .map_err(|e| format!("无法启动 x11vnc：{e}"))?;
+                                .map_err(|e| {
+                                    i18n::tf(
+                                        "host_linux_start_err",
+                                        &[("tool", "x11vnc"), ("e", &e.to_string())],
+                                    )
+                                })?;
                             spawned_child = Some(child);
                             pf_holder = Some(pf);
                         }
@@ -705,26 +718,29 @@ impl HostManager {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()
-                    .map_err(|e| format!("无法执行安装命令：{e}"))?;
+                    .map_err(|e| i18n::tf("host_install_exec_err", &[("e", &e.to_string())]))?;
                 if let Some(mut stdin) = child.stdin.take() {
                     let _ = stdin.write_all(pw.as_bytes());
                 }
                 let out = child
                     .wait_with_output()
-                    .map_err(|e| format!("等待安装完成失败：{e}"))?;
+                    .map_err(|e| i18n::tf("host_install_wait_err", &[("e", &e.to_string())]))?;
                 if !out.status.success() {
                     let msg = String::from_utf8_lossy(&out.stderr);
                     let detail = msg.trim();
                     return Err(if detail.is_empty() {
-                        format!("安装 {pkg} 失败，请检查密码或网络连接")
+                        i18n::tf("host_install_failed", &[("pkg", pkg)])
                     } else {
-                        format!("安装 {pkg} 失败：{detail}")
+                        i18n::tf(
+                            "host_install_failed_detail",
+                            &[("pkg", pkg), ("detail", detail)],
+                        )
                     });
                 }
                 Ok(())
             })
             .await
-            .map_err(|e| format!("安装任务异常：{e}"))?;
+            .map_err(|e| i18n::tf("host_install_task_err", &[("e", &e.to_string())]))?;
             output?;
             Ok(self.status(cfg).await)
         }
